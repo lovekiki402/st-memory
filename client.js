@@ -28,6 +28,20 @@ async function memoryAction(chat,action,extra={}){
  if(!r.ok)throw Error(r.status===409?'记录已变化，请刷新':r.status===422?'提取结果无效，未推进进度':'记忆服务 HTTP '+r.status)
  return r.json()
 }
+function normalizeBatch(text){
+ if(typeof text!=='string')return ''
+ try{
+  const result=JSON.parse(text.trim().replace(/^\x60{3}(json)?/i,'').replace(/\x60{3}$/,''))
+  const rows=Array.isArray(result)?result:result?.memories??result?.cards
+  if(!Array.isArray(rows))return text
+  for(const item of rows){
+   for(const key of ['source','weight']){
+    if(typeof item?.[key]==='string'&&/^\d+$/.test(item[key]))item[key]=Number(item[key])
+   }
+  }
+  return JSON.stringify(rows)
+ }catch{return text}
+}
 async function follow(chat,force=false){
  if(extracting||scope(context())!==chat)return false
  extracting=true
@@ -36,8 +50,12 @@ async function follow(chat,force=false){
   if(!batch)return false
   let text=''
   try{
-   if(scope(context())===chat)text=await context().generateRaw({systemPrompt:batch.prompt,prompt:JSON.stringify(batch.rows),responseLength:batch.output,trimNames:false})
-  }finally{await memoryAction(chat,'finish',{token:batch.token,text})}
+   if(scope(context())===chat)text=await context().generateRaw({systemPrompt:batch.prompt+' 来源编号使用每行实际的 i，禁止从零重新编号。只输出数组，不加解释或思考过程。',prompt:JSON.stringify(batch.rows),responseLength:batch.output,trimNames:false})
+  }catch(error){
+   await memoryAction(chat,'finish',{token:batch.token,text:''}).catch(()=>{})
+   throw Error('酒馆模型调用失败，请检查当前连接')
+  }
+  await memoryAction(chat,'finish',{token:batch.token,text:normalizeBatch(text)})
   return true
  }finally{extracting=false}
 }
@@ -108,9 +126,9 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.3.0</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.3.1</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
- <div data-version></div>
+ <div data-version></div><div role="status" data-report></div>
  <details data-library hidden><summary>分类记忆 · 查看与管理</summary>
  <div data-grid></div>
  <select name="filter" aria-label="分类筛选"></select>
@@ -446,11 +464,38 @@ function mount(){
    el('[data-save]').replaceChildren()
    el('[data-refresh]').replaceChildren()
    button(el('[data-save]'),'保存设置',()=>load('save',Object.fromEntries([...el('[data-options]').querySelectorAll('input,textarea,select')].map(x=>[x.name,x.type==='checkbox'?x.checked:x.type==='number'?Number(x.value):x.value.trim()]))))
-   if(o.mode==='api'&&data.admin)button(tools,'提取下一批',()=>load('run'))
-   if(o.mode==='st')button(tools,'提取下一批',async()=>{
-    status.textContent='正在提取…'
-    try{if(await follow(chat,true))await load();else status.textContent='暂无待处理记录或任务忙'}
-    catch(e){status.textContent=e.message}
+   if(o.mode==='st'||o.mode==='api'&&data.admin)button(tools,'提取下一批',async event=>{
+    const trigger=event.currentTarget
+    const report=el('[data-report]')
+    const current=()=>loaded===chat&&scope(context())===chat&&trigger.isConnected
+    trigger.disabled=true
+    trigger.textContent='提取中…'
+    report.textContent='正在读取本批记录…'
+    try{
+     const before=await memoryAction(chat,'cards')
+     if(!current())return
+     if(o.mode==='st'){
+      if(!await follow(chat,true))throw Error('暂无待处理记录或已有提取任务，请刷新进度')
+     }else await memoryAction(chat,'run')
+     if(!current())return
+     const after=await memoryAction(chat,'cards')
+     if(!current())return
+     const previous=new Map(before.counts.map(x=>[x.category,x.n]))
+     const added=after.counts.map(x=>[x.category,x.n-(previous.get(x.category)||0)]).filter(([,n])=>n>0)
+     report.textContent=added.length?'新增 '+added.map(([name,n])=>name+' '+n+' 条').join('、'):'本批新增 0 条。可能没有可提取内容，或记录重复、已锁定。'
+     field('filter').value=''
+     field('find').value=''
+     cardPage=0
+     library.open=true
+     await load()
+    }catch(error){
+     if(!current())return
+     report.textContent=error.message
+    }finally{
+     trigger.disabled=false
+     trigger.textContent='提取下一批'
+     if(scope(context())===chat&&dialog.open)report.scrollIntoView({block:'start'})
+    }
    })
    button(tools,'重建索引',()=>load('rebuild'))
    button(tools,'导出聊天',()=>load('export'))
@@ -491,6 +536,7 @@ function mount(){
 
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
   cardSeq++;cardPage=0;library.hidden=true;results.replaceChildren();el('[data-grid]').replaceChildren()
+  el('[data-report]').textContent=''
   field('prompt').value='';field('filter').replaceChildren();el('[data-version]').textContent=''
   job=null;snapshot=null;notice='';history.hidden=true
   sequence++;loaded=null;page=0;showTokens(0)

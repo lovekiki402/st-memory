@@ -82,3 +82,16 @@ test('批次边界、锁定、秘密来源、失败重试、历史修改与聊�
  assert.equal(m.browse(k).length,1)
  assert.equal(m.browse(k)[0].locked,1)
 })
+test('分类兼容外层对象和数字字符串，错误来源不推进进度',t=>{
+ const db=plugin.open(':memory:')
+ t.after(()=>db.close())
+ db.save('a',{mode:'api'})
+ db.sync('a',{rev:'',start:0,rows})
+ const finish=source=>db.memory.finish('a',db.memory.claim('a',true).token,JSON.stringify({
+  memories:[{category:'承诺约定',body:'林夏答应带钥匙',source,weight:'4'}]
+ }))
+ assert.equal(finish('99'),false)
+ assert.equal(db.memory.cursor('a').pos,0)
+ assert.equal(finish('0'),true)
+ assert.equal(db.memory.browse('a','承诺约定')[0].source,0)
+})
