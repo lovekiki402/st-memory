@@ -172,7 +172,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.4.0</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.4.1</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-library hidden><summary>分类记忆 · 查看与管理</summary>
@@ -216,8 +216,8 @@ function mount(){
  </details>
  <div data-save></div></section>
  <details data-manage><summary>整理、导出与备份</summary><div data-tools></div></details>
- <div class="stm-row"><strong>记忆记录</strong><span data-refresh></span></div>
- <div data-list></div><div data-pages></div></fieldset>`
+ <details data-records><summary>记忆记录 <span data-total></span></summary><div data-refresh></div>
+ <div data-list></div><div data-pages></div></details></fieldset>`
  const settings=document.createElement('div')
  settings.id='st-memory-settings'
  settings.className='extension_container'
@@ -294,6 +294,7 @@ function mount(){
   if(dialog.open)return
   if(!dialog.isConnected)document.body.append(dialog)
   dialog.scrollTop=0
+  el("[data-records]").open=false
   dialog.showModal()
   load()
  }
@@ -598,6 +599,7 @@ function mount(){
    button(tools,'重建索引',()=>load('rebuild'))
    button(tools,'导出聊天',()=>load('export'))
    if(data.admin)button(tools,'全库备份',()=>load('backup'))
+   el("[data-total]").textContent="· "+data.n+" 条"
    button(el('[data-refresh]'),'刷新',()=>load())
    const list=el('[data-list]');list.replaceChildren()
    if(!data.items.length)list.textContent='暂无记录，生成回复后点刷新查看。'
@@ -647,6 +649,8 @@ function mount(){
   field('prompt').value='';field('filter').replaceChildren();el('[data-version]').textContent=''
   metrics=null;clearTimeout(idleTimer);pendingChat=null
   job=null;snapshot=null;notice='';history.hidden=true
+  el("[data-records]").open=false
+  el("[data-total]").textContent=""
   sequence++;loaded=null;page=0;showTokens(0)
   el('[data-list]').replaceChildren()
   el('[data-save]').replaceChildren()
