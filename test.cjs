@@ -53,3 +53,32 @@ test('历史分批提交、只读召回、重启续传和重复请求',t=>{
  assert.equal(db.sync('old',next),null)
  assert.equal(db.list('old').length,6)
 })
+test('批次边界、锁定、秘密来源、失败重试、历史修改与聊天隔离',t=>{
+ const db=plugin.open(':memory:')
+ t.after(()=>db.close())
+ const k='role',m=db.memory
+ db.save(k,{auto:true,interval:3,mode:'api'})
+ let s=db.sync(k,{rev:'',start:0,rows:[...rows,'第五条']})
+ assert.equal(db.next(),k)
+ const job=m.claim(k)
+ assert.equal(m.claim(k),null)
+ const item={category:'身体状态',layer:'动态',slot:'林夏/伤势',body:'左肩受伤',weight:4}
+ m.put(k,{...item,locked:true})
+ s=db.sync(k,{rev:s.rev,start:6,rows:['新剧情']})
+ assert.ok(m.finish(k,job.token,JSON.stringify([{...item,body:'已恢复',source:1},
+  {category:'秘密记忆',body:'铜钥匙',source:0,weight:5},
+  {category:'承诺约定',body:'明天去图书馆',source:2,weight:5}])))
+ assert.equal(m.cursor(k).pos,6)
+ assert.deepEqual(db.recall(k,'铜钥匙').hits,[])
+ assert.deepEqual(db.recall(k,'图书馆').cards.map(x=>x.body),['左肩受伤','明天去图书馆'])
+ assert.deepEqual(m.browse('other'),[])
+ assert.equal(m.browse(k,'承诺约定','图书馆').length,1)
+ assert.equal(m.finish(k,m.claim(k,true).token,'[{"source":99}]'),false)
+ assert.equal(m.cursor(k).pos,6)
+ const stale=m.claim(k,true)
+ db.sync(k,{rev:s.rev,start:0,rows:['重写']})
+ assert.equal(m.finish(k,stale.token,'[]'),false)
+ assert.equal(m.cursor(k).pos,0)
+ assert.equal(m.browse(k).length,1)
+ assert.equal(m.browse(k)[0].locked,1)
+})

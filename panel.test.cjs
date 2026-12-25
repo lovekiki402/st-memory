@@ -15,11 +15,14 @@ require('node:test')('panel and upgrade',async t=>{
  const {rev}=await call(undefined,{rows:['铜钥匙','1','2','3','4'],start:0,rev:'',query:'铜钥匙'})
  assert.equal((await call('edit',{rev,i:0,text:'黄铜钥匙'})).n,5)
  assert.equal(await call('edit',{rev,i:0,text:'过期'}),409)
- const opts={key:'secret',url:'https://example.org/v1',model:'mock',record:true,recall:false,auto:false}
+ const opts={mode:'api',key:'secret',url:'https://example.org/v1',model:'mock',record:true,recall:false,auto:false}
  assert.equal((await call('save',opts)).options.key,undefined)
  assert.equal((await call('rebuild')).items.at(-1).note,'黄铜钥匙')
- global.fetch=async()=>({ok:true,json:async()=>({choices:[{message:{content:'测试摘要'}}]})})
- assert.equal((await call('run')).items[0].note,'测试摘要')
+ global.fetch=async()=>({ok:true,json:async()=>({choices:[{message:{content:JSON.stringify([{category:'物品记忆',body:'测试摘要',source:0,weight:4}])}}]})})
+ assert.equal((await call('run')).processed,5)
+ assert.equal((await call('cards')).items[0].body,'测试摘要')
+ assert.equal((await call('panel')).categories.length,12)
+ assert.equal((await call('save',{...opts,mode:'st',auto:true})).options.mode,'st')
  assert.equal((await call('export')).length,5)
  assert.ok((await call('backup')).name)
  const st=home+'/SillyTavern'
