@@ -27,8 +27,9 @@ require('node:test')('panel and upgrade',async t=>{
  fs.writeFileSync(st+'/config.yaml','enableServerPlugins: false # keep')
  fs.writeFileSync(st+'/src/plugin-loader.js','index.cjs')
  fs.writeFileSync(st+'/public/scripts/extensions.js','generate_interceptor')
- for(const mode of ['install','install','check','uninstall']){
+ for(const mode of ['install','install','native','install','check','uninstall']){
   console.log(require('child_process').execFileSync(process.execPath,[require.resolve('./install.cjs'),mode],{env:{...process.env,HOME:home,ST_DIR:st}}).toString())
+  if(fs.existsSync(home+'/st-memory/native-ui'))assert.equal(fs.existsSync(st+'/public/scripts/extensions/third-party/st-memory'),false)
   assert.equal(fs.existsSync(st+'/plugins/st-memory/index.cjs'),mode!=='uninstall')
  }
  assert.equal((await call('panel')).items.at(-1).note,'黄铜钥匙')

@@ -30,7 +30,7 @@ test('浏览器同源检索、注入和切换清空',async()=>{
  assert.equal(url,'/api/plugins/st-memory/recall')
  return {ok:true,json:async()=>({rev:'',n:5,hits:[{text:'铜钥匙'}]})}
  }}
- require('vm').runInNewContext(require('fs').readFileSync('client/client.js','utf8'),env)
+ require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
  await env.stMemoryRecall([],8192)
  assert.match(prompt,/铜钥匙/)
  listener()

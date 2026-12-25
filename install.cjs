@@ -2,7 +2,7 @@ const fs=require('node:fs')
 const {join}=require('node:path')
 const files={}
 for(const [dir,names] of Object.entries({client:['client.js','manifest.json'],server:['index.cjs']})){
- files[dir]=Object.fromEntries(names.map(n=>[n,fs.readFileSync(join(__dirname,dir,n),'utf8')]))
+ files[dir]=Object.fromEntries(names.map(n=>[n,fs.readFileSync(join(__dirname,dir==='client'?'.':dir,n),'utf8')]))
 }
 const home=require('node:os').homedir()
 const {DatabaseSync}=require('node:sqlite')
@@ -14,7 +14,10 @@ const exists=fs.existsSync
 const original=read(config)
 const paths={server:join(st,'plugins/st-memory'),client:join(st,'public/scripts/extensions/third-party/st-memory')}
 const mode=process.argv[2]||'install'
-if(!['install','check','uninstall'].includes(mode))throw Error('install | check | uninstall')
+const native=join(home,'st-memory','native-ui')
+const managed=exists(join(paths.client,'.git'))
+if(managed||exists(native))delete paths.client
+if(!['install','check','uninstall','native'].includes(mode))throw Error('install | check | uninstall')
 const enabled=/^enableServerPlugins:[ \t]*true\b/m
 const off=/^enableServerPlugins:[ \t]*false\b/m
 const compatible=read(join(st,'src/plugin-loader.js')).includes('index.cjs')&&read(join(st,'public/scripts/extensions.js')).includes('generate_interceptor')
@@ -28,7 +31,7 @@ if(mode==='check'){
  }
  process.exit()
 }
-if(mode==='install'){
+if(mode!=='uninstall'){
  if(!compatible)throw Error('接口变化，请先确认版本兼容')
  if(!enabled.test(original)&&!off.test(original))throw Error('请检查 config.yaml 的 enableServerPlugins')
  const plugins=join(st,'plugins')
@@ -55,16 +58,17 @@ try{
    fs.renameSync(dest,old)
   }
   changed.push([dest,old])
-  if(mode==='install'){
+  if(mode==='install'||(mode==='native'&&part==='server')){
    fs.mkdirSync(dest,{recursive:true})
    for(const [name,body] of Object.entries(files[part]))fs.writeFileSync(join(dest,name),body)
   }
  }
- if(mode==='install'&&off.test(original)){
+ if(mode!=='uninstall'&&off.test(original)){
   const tmp=config+'.stm-'+Date.now()
   fs.writeFileSync(tmp,original.replace(off,'enableServerPlugins: true'),{flag:'wx'})
   fs.renameSync(tmp,config)
  }
+ if(mode==='native'||managed)fs.writeFileSync(native,'1')
 }catch(error){
  for(const [dest,old] of changed.reverse()){
   if(exists(dest))fs.renameSync(dest,old+'-partial')
@@ -72,4 +76,4 @@ try{
  }
  throw error
 }
-console.log(mode==='install'?'已安装 ST Memory 0.2.2':'已卸载，保留数据和全局插件开关','备份',backup,'请重启酒馆并刷新页面')
+console.log(mode==='native'?'后端安装完成，前端交由酒馆管理':mode==='install'?'已安装 ST Memory 0.2.3':'已卸载，保留数据和全局插件开关','备份',backup,'请重启酒馆并刷新页面')
