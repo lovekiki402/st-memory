@@ -8,7 +8,7 @@ const terms=text=>[...new Set((text.toLowerCase().match(/[\p{Script=Han}]+|[a-z0
  .flatMap(w=>/^[a-z0-9]/.test(w)?[w]:Array.from(w.slice(1),(_,i)=>w.slice(i,i+2))))].slice(0,512)
 
 const categories=['人物档案','感情记忆','人物关系','重要事件','承诺约定','秘密记忆','剧情伏笔','物品记忆','偏好习惯','身体状态','场景记忆','特殊记忆']
-const defaults={mode:'local',interval:10,output:2000,budget:3200,weighted:true,keywords:true,
+const defaults={mode:'local',interval:5,output:2000,budget:2400,trim:true,keep:24,weighted:true,keywords:true,
  prompt:'用第三人称提取有长期价值的事实、转折、条件、否定和未完成事项。明确人物，不推测，不把梦境、传闻、单方感情当成事实。忽略寒暄和重复。秘密只标为秘密记忆，不写入摘要。'}
 function cards(db,sql,transaction,state,prefs){
  db.exec(`CREATE TABLE IF NOT EXISTS cards(
@@ -56,22 +56,38 @@ function cards(db,sql,transaction,state,prefs){
  function browse(k,category='',q='',offset=0){
   return sql("SELECT id,category,body,layer,slot,weight,locked,source,version FROM cards WHERE k=? AND (?='' OR category=?) AND instr(lower(body),lower(?)) ORDER BY id DESC LIMIT 21 OFFSET ?").all(k,category,category,q,offset)
  }
+ // Materialize one current row per state key, including after edits and rewind.
+ if(!sql("SELECT 1 FROM sqlite_master WHERE name='state_heads'").get())transaction(()=>db.exec(`
+  CREATE TABLE state_heads(k TEXT,slot TEXT,id INTEGER,PRIMARY KEY(k,slot));
+  CREATE INDEX heads_latest ON state_heads(k,id);
+  INSERT INTO state_heads SELECT k,slot,max(id) FROM cards WHERE layer='动态' GROUP BY k,slot;
+  CREATE TRIGGER heads_add AFTER INSERT ON cards WHEN new.layer='动态' BEGIN
+   INSERT INTO state_heads VALUES(new.k,new.slot,new.id) ON CONFLICT(k,slot) DO UPDATE SET id=excluded.id;
+  END;
+  CREATE TRIGGER heads_remove AFTER DELETE ON cards WHEN old.layer='动态' BEGIN
+   DELETE FROM state_heads WHERE k=old.k AND slot=old.slot;
+   INSERT INTO state_heads SELECT k,slot,id FROM cards WHERE k=old.k AND layer='动态' AND slot=old.slot ORDER BY id DESC LIMIT 1;
+  END;
+  CREATE TRIGGER heads_change AFTER UPDATE OF layer,slot ON cards BEGIN
+   DELETE FROM state_heads WHERE k=old.k AND slot=old.slot;
+   INSERT INTO state_heads SELECT k,slot,id FROM cards WHERE k=old.k AND layer='动态' AND slot=old.slot ORDER BY id DESC LIMIT 1;
+   INSERT OR REPLACE INTO state_heads SELECT k,slot,id FROM cards WHERE k=new.k AND layer='动态' AND slot=new.slot ORDER BY id DESC LIMIT 1;
+  END;`))
  function recall(k,q){
   const cfg=config(k)
   const fixed=sql("SELECT layer,body FROM cards WHERE k=? AND layer=? AND category!='秘密记忆' ORDER BY id DESC LIMIT ?")
-  const dynamic=sql(`SELECT layer,body FROM cards c WHERE k=? AND layer='动态' AND category!='秘密记忆'
-   AND NOT EXISTS(SELECT 1 FROM cards d WHERE d.k=c.k AND d.layer=c.layer AND d.slot=c.slot AND d.id>c.id)
-   ORDER BY id DESC LIMIT 12`).all(k)
+  const dynamic=sql("SELECT c.layer,c.body FROM state_heads h JOIN cards c ON c.id=h.id WHERE h.k=? AND c.category!='秘密记忆' ORDER BY h.id DESC LIMIT 12").all(k)
   const scores=new Map()
-  const lookup=sql("SELECT c.id,c.body,c.weight,c.layer FROM tags t JOIN cards c ON c.id=t.id WHERE t.k=? AND t.w=? AND c.layer='长期' AND c.category!='秘密记忆' ORDER BY t.id DESC LIMIT 24")
+  const lookup=sql("SELECT c.id,c.body,c.weight,c.layer FROM (SELECT id FROM tags WHERE k=? AND w=? ORDER BY id DESC LIMIT 96) t JOIN cards c ON c.id=t.id WHERE c.layer='长期' AND c.category!='秘密记忆' ORDER BY t.id DESC LIMIT 24")
   if(cfg.keywords)for(const w of terms(q).slice(-32))for(const row of lookup.all(k,w)){
    row.score=(scores.get(row.id)?.score??(cfg.weighted?row.weight/3:0))+1
    scores.set(row.id,row)
   }
   const ranked=[...scores.values()].sort((a,b)=>b.score-a.score).slice(0,12)
-  return {budget:cfg.budget,cards:[...fixed.all(k,'固定',8),...dynamic,...ranked,...fixed.all(k,'摘要',1)]}
+  return {processed:cursor(k).pos,trim:cfg.trim,keep:cfg.keep,budget:cfg.budget,cards:[...fixed.all(k,'固定',8),...dynamic,...ranked,...fixed.all(k,'摘要',1)]}
  }
  function claim(k,force=false){
+  if(sql('SELECT 1 FROM batches WHERE until>? LIMIT 1').get(Date.now()))return null
   const cfg=config(k),{pos,until,fail}=cursor(k)
   const n=state(k).n
   if(cfg.mode==='local'||until>Date.now()||pos>=n||!force&&(!cfg.auto||fail>=3||n-pos<cfg.interval*2))return null
@@ -220,7 +236,7 @@ function open(file){
  return {memory,recall,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
 }
 exports.open=open
-let store,timer,busy=false
+let store,timer,busy=false,idleAfter=0
 exports.init=async router=>{
  const dir=join(homedir(),'st-memory','data')
  mkdirSync(dir,{recursive:true,mode:0o700})
@@ -238,6 +254,10 @@ exports.init=async router=>{
    if(!Number.isSafeInteger(offset)||offset<0)return res.sendStatus(400)
    const admin=!!req.user.profile.admin
    const m=store.memory
+   if(action==='idle'){
+    idleAfter=Date.now()+3000
+    return res.json({ok:true})
+   }
    if(action==='cards'){
     const {category='',q=''}=req.body
     if(typeof q!=='string'||q.length>200||typeof category!=='string')return res.sendStatus(400)
@@ -254,7 +274,9 @@ exports.init=async router=>{
     if(cfg.mode!=='st'||!m.finish(k,req.body.token,req.body.text))return res.sendStatus(422)
     return res.json({ok:true})
    }
-   if(action==='save'){
+   if(action==='restore'){
+    store.save(k,{...cfg,trim:false})
+   }else if(action==='save'){
     const {record,recall,auto,url,model,key}=req.body
     if([record,recall,auto].some(v=>typeof v!=='boolean'))return res.sendStatus(400)
     if(admin){
@@ -266,12 +288,12 @@ exports.init=async router=>{
      if(url!==cfg.url||key)cfg.key=key
      Object.assign(cfg,{url,model})
     }
-    const {mode=cfg.mode||'local',interval=10,output=2000,budget=3200,prompt=defaults.prompt,keywords=true,weighted=true}=req.body
+    const {mode=cfg.mode||'local',interval=defaults.interval,output=2000,budget=defaults.budget,trim=cfg.trim??true,keep=cfg.keep??24,prompt=defaults.prompt,keywords=true,weighted=true}=req.body
     const range=(n,a,b)=>Number.isInteger(n)&&n>=a&&n<=b
-    if(!['local','api','st'].includes(mode)||!range(interval,1,20)||!range(output,256,4000)||!range(budget,128,3200)||
+    if(typeof trim!=='boolean'||!range(keep,4,200)||!['local','api','st'].includes(mode)||!range(interval,1,20)||!range(output,256,4000)||!range(budget,128,3200)||
      typeof prompt!=='string'||prompt.length>3000||typeof keywords!=='boolean'||typeof weighted!=='boolean'||
      mode==='api'&&(!admin||!cfg.url||!cfg.model)||auto&&mode==='local')return res.sendStatus(400)
-    store.save(k,{...cfg,record,recall,auto,mode,interval,output,budget,prompt,keywords,weighted})
+    store.save(k,{...cfg,record,recall,auto,mode,interval,output,budget,trim,keep,prompt,keywords,weighted})
     m.cancel(k)
    }else if(action==='edit'){
     if(!Number.isSafeInteger(i)||typeof text!=='string'||!text.trim()||text.length>600)return res.sendStatus(400)
@@ -297,9 +319,14 @@ exports.init=async router=>{
   if(rows===undefined)return res.json(store.state(k))
   if(!Number.isSafeInteger(start)||start<0||!Array.isArray(rows)||rows.length>50000||
    rows.some(x=>typeof x!=='string'||x.length>65536)||typeof query!=='string'||query.length>2048)return res.sendStatus(400)
+  if(query)idleAfter=Date.now()+(req.body.generating&&cfg.mode==='api'&&cfg.auto?120000:8000)
+  const started=performance.now()
   const result=store.sync(k,{rev,start,rows})
   if(!result)return res.sendStatus(409)
-  res.json({...result,...store.recall(k,query),follow:cfg.mode==='st'&&cfg.auto})
+  const recallStart=performance.now()
+  const recall=req.body.importOnly===true?{}:store.recall(k,query)
+  res.json({...result,...recall,background:cfg.mode==='api'&&cfg.auto,lookupMs:performance.now()-recallStart,syncMs:recallStart-started,
+   follow:cfg.mode==='st'&&cfg.auto&&result.n-store.memory.cursor(k).pos>=2*cfg.interval})
    }catch{res.sendStatus(500)}
  })
  async function run(k,force=false){
@@ -318,7 +345,7 @@ exports.init=async router=>{
   }catch{return store.memory.finish(k,batch.token,'')}finally{busy=false}
  }
  timer=setInterval(async()=>{
-  if(busy)return
+  if(busy||Date.now()<idleAfter)return
   try{const k=store.next();if(k)await run(k)}catch{console.warn('ST Memory: worker error')}
  },5000)
  timer.unref()

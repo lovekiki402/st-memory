@@ -95,3 +95,45 @@ test('分类兼容外层对象和数字字符串，错误来源不推进进度',
  assert.equal(finish('0'),true)
  assert.equal(db.memory.browse('a','承诺约定')[0].source,0)
 })
+test('万层聊天只裁剪已提取副本，保护积压、关闭时恢复及顺序异常',async()=>{
+ const chat=Array.from({length:10000},(_,i)=>({mes:'发言'+i,send_date:i}))
+ const c={characters:[{avatar:'a'}],characterId:0,chatId:'x',chat,
+ eventSource:{on(){}},eventTypes:{},getRequestHeaders:()=>({}),setExtensionPrompt(){},getTokenCountAsync:async()=>80}
+ const result={rev:'v',n:chat.length,keep:24,processed:9990,trim:true,hits:[{text:'共同经历'}]}
+ const env={SillyTavern:{getContext:()=>c},AbortSignal,TextEncoder,console,fetch:async(url,opts)=>{
+  assert.ok((JSON.parse(opts.body).rows?.length||0)<=4)
+  return {ok:true,json:async()=>result}
+ }}
+ require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
+ async function run(change={},reverse=false){
+  Object.assign(result,change)
+  const copy=chat.map((m,index)=>({...m,index}))
+  if(reverse)copy.reverse()
+  await env.stMemoryRecall(copy,12000)
+  return copy.length
+ }
+ assert.equal(await run(),24)
+ assert.equal(await run({processed:9500}),500)
+ assert.equal(await run({trim:false}),10000)
+ assert.equal(await run({trim:true},true),10000)
+ assert.equal(await run({hits:[]}),10000)
+ await env.stMemoryRecall(chat,12000)
+ assert.equal(chat.length,10000)
+})
+test('动态只取最新值，历史重写恢复前值，后台任务跨聊天互斥',t=>{
+ const db=plugin.open(':memory:')
+ t.after(()=>db.close())
+ for(const k of ['a','b']){
+  db.save(k,{mode:'st',interval:1,auto:true})
+  db.sync(k,{rev:'',start:0,rows})
+ }
+ const m=db.memory
+ for(const [source,body] of [[0,'受伤'],[2,'痊愈']]){
+  const task=m.claim('a')
+  assert.equal(m.claim('b'),null)
+  assert.ok(m.finish('a',task.token,JSON.stringify([{category:'身体状态',layer:'动态',slot:'伤势',weight:4,source,body}])))
+  assert.deepEqual(m.recall('a','').cards.map(x=>x.body),[body])
+ }
+ db.sync('a',{rev:db.state('a').rev,start:2,rows:['变化']})
+ assert.equal(m.recall('a','').cards[0].body,'受伤')
+})

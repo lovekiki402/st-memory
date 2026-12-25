@@ -21,7 +21,31 @@ for(const name of ['CHAT_CHANGED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DE
   invalidate()
  })
 }
-let pendingChat,extracting=false
+let apiChat,pendingChat,extracting=false,generating=false,idleTimer,metrics
+function queueIdle(chat,left=3){
+ clearTimeout(idleTimer)
+ idleTimer=setTimeout(async()=>{
+  if(generating||extracting||job||scope(context())!==chat)return
+  try{
+   if(await follow(chat)&&left>1)queueIdle(chat,left-1)
+  }catch(e){console.warn('ST Memory',e.message)}
+ },4000)
+}
+function trimContext(messages,original,result,type){
+ if(!result.trim||!Number.isInteger(result.processed)||!Number.isInteger(result.keep)||
+    result.keep<4||result.paused||result.n!==original.length||result.processed>result.n||
+    !Array.isArray(messages)||messages===original||type==='swipe'||job||dirtyFrom!==Infinity)return 0
+ const cut=Math.min(result.processed,messages.length-result.keep)
+ if(cut<=0||messages.length!==original.length)return 0
+ // Only trim SillyTavern's indexed generation copy, never a filtered or reordered prompt.
+ for(let i=0;i<messages.length;i++){
+  const row=messages[i],source=original[i]
+  if(row.index!==i||row.is_system||row.extra?.tool_invocations||row.send_date!==source.send_date||
+     row.name!==source.name||row.is_user!==source.is_user)return 0
+ }
+ messages.splice(0,cut)
+ return cut
+}
 async function memoryAction(chat,action,extra={}){
  const r=await fetch('/api/plugins/st-memory/recall',{method:'POST',headers:context().getRequestHeaders(),
   signal:AbortSignal.timeout(60000),body:JSON.stringify({chat,action,...extra})})
@@ -60,11 +84,17 @@ async function follow(chat,force=false){
  }finally{extracting=false}
 }
 if(eventTypes.GENERATION_ENDED)eventSource.on(eventTypes.GENERATION_ENDED,()=>{
+ if(apiChat){
+  memoryAction(apiChat,'idle').catch(()=>{})
+  apiChat=null
+ }
  const chat=pendingChat
  pendingChat=null
- if(chat&&!job&&!extracting)setTimeout(()=>follow(chat).catch(e=>console.warn('ST Memory',e.message)),100)
+ if(chat&&!job&&!extracting)queueIdle(chat)
 })
-globalThis.stMemoryRecall=async(_,size,abort,type)=>{
+globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
+ pendingChat=null
+ metrics=null
  const ticket=++epoch
  set('')
  const c=context(),chat=scope(c)
@@ -89,7 +119,8 @@ globalThis.stMemoryRecall=async(_,size,abort,type)=>{
   if(dirtyFrom<n&&total-dirtyFrom>batchSize)return
   const start=importing?n:total<=batchSize?0:Math.min(dirtyFrom,Math.max(0,Math.min(total,n)-4))
   const rows=importing?[]:c.chat.slice(start).map(encode)
-  const result=await request({rev,start,rows,query})
+  const result=await request({rev,start,rows,query,generating:!!eventTypes.GENERATION_ENDED})
+  if(result.background)apiChat=chat
   if(!current())return
   if(!importing&&!result.paused)dirtyFrom=Infinity
   if(!importing)saved=result.paused?null:{chat,rev:result.rev,n:result.n}
@@ -98,24 +129,39 @@ globalThis.stMemoryRecall=async(_,size,abort,type)=>{
   const budget=Math.min(result.budget||800,Math.floor(size/4))
   const limits={'固定':400,'动态':600,'长期':1500,'摘要':500}
   const seen=new Set()
-  let count=0
+  let count=0,longCount=0
   const encoder=new TextEncoder()
   let remaining=budget-encoder.encode(block).length
   for(const {layer,body} of [...(result.cards||[]),...result.hits.map(x=>({layer:'长期',body:x.text}))]){
-   if(seen.has(body))continue
+   if(seen.has(body)||layer==='长期'&&longCount>=12)continue
    const line='\n【'+layer+'】'+JSON.stringify(body)
    const bytes=encoder.encode(line).length
    if(bytes>limits[layer]||bytes>remaining)continue
    limits[layer]-=bytes
    remaining-=bytes
    block+=line
+   if(layer==='长期')longCount++
    seen.add(body)
    count++
   }
-  if(count&&current()){const tokens=await c.getTokenCountAsync(block);if(tokens<=budget&&current()){set(block);showTokens(tokens)}}
+  const tokens=count?await c.getTokenCountAsync(block):0
+  if(!current()||context().chat.length!==total)return
+  if(count&&tokens<=budget){set(block);showTokens(tokens)}
+  else count=0
+  const removed=importing||!count?0:trimContext(messages,c.chat,result,type)
+  metrics={chat,removed,count,tokens:count?tokens:0,ms:result.lookupMs}
+  renderMetrics()
+
  }catch(error){saved=null;console.warn('ST Memory: 本轮跳过记忆',error.message)}
 }
 
+function renderMetrics(){
+ if(typeof document==='undefined')return
+ const line=document.querySelector('#stm-metrics')
+ if(!line)return
+ line.textContent=metrics?.chat===scope(context())?
+  '本轮排除 '+metrics.removed+' 条 · 注入 '+metrics.count+' 条 / '+metrics.tokens+' tokens · 检索 '+(Number.isFinite(metrics.ms)?metrics.ms.toFixed(1)+' ms':'—'):'等待下一次生成'
+}
 function showTokens(n){
  if(typeof document!=='undefined'&&document.querySelector('#stm-tokens'))document.querySelector('#stm-tokens').textContent=n
 }
@@ -126,7 +172,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.3.3</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.4.0</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-library hidden><summary>分类记忆 · 查看与管理</summary>
@@ -143,6 +189,14 @@ function mount(){
  </section>
  <fieldset>
  <section data-options>
+ <details data-perf hidden><summary>长聊天性能 · 上下文管理</summary>
+ <div data-backlog></div><p id="stm-metrics"></p>
+ <label>自动隐藏已提取的旧消息<input type="checkbox" name="trim"></label>
+ <label>至少保留最近原文（4–200 条）<input type="number" name="keep" min="4" max="200"></label>
+ <p>仅裁剪本次生成副本，未提取消息始终保留。酒馆自身仍有上下文限制。</p>
+ <button type="button" data-balanced>均衡预设</button>
+ <button type="button" data-restore>恢复全部原文</button>
+ </details>
  <label>自动记录原文<input type="checkbox" name="record"></label>
  <label>自动召回<input type="checkbox" name="recall"></label>
  <details id="stm-api"><summary>提取模型与召回设置</summary>
@@ -248,8 +302,7 @@ function mount(){
  const update=el('[data-update]'),feedback=el('[data-update-status]')
  const changed=new WeakSet()
  root.addEventListener('input',e=>changed.add(e.target))
- let generating=false
- if(eventTypes.GENERATION_STARTED)eventSource.on(eventTypes.GENERATION_STARTED,()=>{generating=true})
+ if(eventTypes.GENERATION_STARTED)eventSource.on(eventTypes.GENERATION_STARTED,()=>{generating=true;clearTimeout(idleTimer)})
  for(const name of ['GENERATION_ENDED','GENERATION_STOPPED']){
   if(eventTypes[name])eventSource.on(eventTypes[name],()=>{generating=false})
  }
@@ -417,7 +470,7 @@ function mount(){
    while(active()&&!task.stop&&task.n<total){
     const rows=context().chat.slice(task.n,Math.min(total,task.n+batchSize)).map(encode)
     if(!rows.length||rows.some(row=>row.length>65536))throw Error('消息缺失或单条超过 65536 字符')
-    const data=await request({rev:task.rev,start:task.n,rows,query:''})
+    const data=await request({rev:task.rev,start:task.n,rows,query:'',importOnly:true})
     if(!active())return
     if(data.paused||data.n!==task.n+rows.length)throw Error('写入暂停，请检查自动记录')
     task.n=data.n
@@ -468,11 +521,17 @@ function mount(){
     status.textContent='已导出当前聊天';return
    }
    if(action==='backup'){status.textContent='已备份到 ~/st-memory/backups/'+data.name;return}
-   if(action==='save'||action==='edit')invalidate()
+   if(['save','edit','restore'].includes(action))invalidate()
    for(const x of root.querySelectorAll('[data-options] input,[data-options] select,[data-options] textarea'))changed.delete(x)
    snapshot=data
    progress()
    const o=data.options
+   el('[data-perf]').hidden=!Number.isInteger(o.keep)
+   const total=context().chat?.length||0
+   el('[data-backlog]').textContent='共 '+total+' 条 · 已提取 '+data.processed+' 条 · 待提取 '+Math.max(0,total-data.processed)+' 条'
+   field('trim').checked=!!o.trim
+   field('keep').value=o.keep??24
+   renderMetrics()
    status.textContent='已连接 · 已记录 '+data.n+' 条'+(action==='panel'?'':' · 操作完成')
    for(const n of ['record','recall'])field(n).checked=o[n]!==false
    field('auto').checked=!!o.auto
@@ -480,8 +539,10 @@ function mount(){
    field('key').value=''
    field('key').placeholder=data.hasKey?'密钥已保存，留空保留（换地址需重填）':'API Key'
    library.hidden=!data.categories
+   if(!Number.isInteger(o.keep))el('[data-backlog]').textContent=''
    el('[data-version]').textContent=data.categories?'已提取至第 '+data.processed+' 条'+(data.failures?' · 失败 '+data.failures+' 次':''):'请在 Termux 更新后端并重启酒馆以启用分类记忆'
    el('#stm-api').hidden=!data.categories
+   if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){
     const selected=field('filter').value
     field('filter').replaceChildren(new Option('全部分类',''),...data.categories.map(n=>new Option(n,n)))
@@ -556,6 +617,15 @@ function mount(){
    if(page+20<data.n)button(pages,'下一页',()=>{page+=20;load()})
   }catch(e){if(id===sequence){status.textContent=e.message+' · 重新展开可刷新';group.disabled=false}}
  }
+ el('[data-balanced]').onclick=()=>{
+  field('trim').checked=true
+  field('keep').value=24
+  field('interval').value=5
+  field('budget').value=2400
+  changed.add(field('keep'))
+  status.textContent='已填入均衡预设，请保存设置'
+ }
+ el('[data-restore]').onclick=()=>load('restore')
  settings.querySelector('button').onclick=launch.onclick
  const wand=document.querySelector('#extensionsMenu')
  if(wand){
@@ -575,6 +645,7 @@ function mount(){
   cardSeq++;cardPage=0;library.hidden=true;results.replaceChildren();el('[data-grid]').replaceChildren()
   el('[data-report]').textContent=''
   field('prompt').value='';field('filter').replaceChildren();el('[data-version]').textContent=''
+  metrics=null;clearTimeout(idleTimer);pendingChat=null
   job=null;snapshot=null;notice='';history.hidden=true
   sequence++;loaded=null;page=0;showTokens(0)
   el('[data-list]').replaceChildren()

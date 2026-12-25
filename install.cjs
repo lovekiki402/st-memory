@@ -76,4 +76,4 @@ try{
  }
  throw error
 }
-console.log(mode==='native'?'后端安装完成，前端交由酒馆管理':mode==='install'?'已安装 ST Memory 0.3.3':'已卸载，保留数据和全局插件开关','备份',backup,'请重启酒馆并刷新页面')
+console.log(mode==='native'?'后端安装完成，前端交由酒馆管理':mode==='install'?'已安装 ST Memory 0.4.0':'已卸载，保留数据和全局插件开关','备份',backup,'请重启酒馆并刷新页面')
