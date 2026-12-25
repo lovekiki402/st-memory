@@ -1,0 +1,35 @@
+const assert=require('node:assert/strict'),fs=require('fs'),os=require('os')
+const home=fs.mkdtempSync('/tmp/st-test-')
+os.homedir=()=>home
+const app=require('./server/index.cjs')
+require('node:test')('panel and upgrade',async t=>{
+ let route
+ await app.init({post:(path,fn)=>route=fn})
+ t.after(()=>app.exit())
+ const call=async(action,extra={})=>{
+  let result
+  await route({user:{profile:{admin:true,handle:'me'}},body:{chat:'x',action,...extra}},
+   {json:r=>result=r,sendStatus:n=>result=n})
+  return result
+ }
+ const {rev}=await call(undefined,{rows:['铜钥匙','1','2','3','4'],start:0,rev:'',query:'铜钥匙'})
+ assert.equal((await call('edit',{rev,i:0,text:'黄铜钥匙'})).n,5)
+ assert.equal(await call('edit',{rev,i:0,text:'过期'}),409)
+ const opts={key:'secret',url:'https://example.org/v1',model:'mock',record:true,recall:false,auto:false}
+ assert.equal((await call('save',opts)).options.key,undefined)
+ assert.equal((await call('rebuild')).items.at(-1).note,'黄铜钥匙')
+ global.fetch=async()=>({ok:true,json:async()=>({choices:[{message:{content:'测试摘要'}}]})})
+ assert.equal((await call('run')).items[0].note,'测试摘要')
+ assert.equal((await call('export')).length,5)
+ assert.ok((await call('backup')).name)
+ const st=home+'/SillyTavern'
+ for(const dir of ['/src','/public/scripts'])fs.mkdirSync(st+dir,{recursive:true})
+ fs.writeFileSync(st+'/config.yaml','enableServerPlugins: false # keep')
+ fs.writeFileSync(st+'/src/plugin-loader.js','index.cjs')
+ fs.writeFileSync(st+'/public/scripts/extensions.js','generate_interceptor')
+ for(const mode of ['install','install','check','uninstall']){
+  console.log(require('child_process').execFileSync(process.execPath,[require.resolve('./install.cjs'),mode],{env:{...process.env,HOME:home,ST_DIR:st}}).toString())
+  assert.equal(fs.existsSync(st+'/plugins/st-memory/index.cjs'),mode!=='uninstall')
+ }
+ assert.equal((await call('panel')).items.at(-1).note,'黄铜钥匙')
+})
