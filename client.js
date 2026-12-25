@@ -126,7 +126,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.3.2</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.3.3</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-library hidden><summary>分类记忆 · 查看与管理</summary>
@@ -246,6 +246,27 @@ function mount(){
  dialog.onclose=()=>{sequence++}
  const el=s=>root.querySelector(s),field=n=>el('[name="'+n+'"]'),status=el('[role=status]')
  const update=el('[data-update]'),feedback=el('[data-update-status]')
+ const changed=new WeakSet()
+ root.addEventListener('input',e=>changed.add(e.target))
+ let generating=false
+ if(eventTypes.GENERATION_STARTED)eventSource.on(eventTypes.GENERATION_STARTED,()=>{generating=true})
+ for(const name of ['GENERATION_ENDED','GENERATION_STOPPED']){
+  if(eventTypes[name])eventSource.on(eventTypes[name],()=>{generating=false})
+ }
+ function reloadWhenSafe(){
+  const editing=[...root.querySelectorAll('input,textarea,select')].some(x=>changed.has(x))
+  if(editing||document.querySelector('#send_textarea')?.value?.trim()||document.querySelector('.edit_textarea')){
+   feedback.textContent='前端已更新，请保存编辑或草稿后手动刷新。'
+   return
+  }
+  if(job||extracting||generating||loaded&&el('fieldset').disabled){
+   feedback.textContent='前端已更新，任务结束后将自动刷新。'
+   setTimeout(reloadWhenSafe,1000)
+   return
+  }
+  window.location.reload()
+ }
+ let pendingReload=false
  update.onclick=async()=>{
   if(update.disabled)return
   update.disabled=true
@@ -267,11 +288,16 @@ function mount(){
    if(!response.ok)throw Error('更新失败，请检查 GitHub 连接及是否通过酒馆安装（HTTP '+response.status+'）')
    const result=await response.json()
    if(typeof result.isUpToDate!=='boolean')throw Error('无法确认更新结果，请查看酒馆日志')
-   feedback.textContent=result.isUpToDate?'前端已是最新版本':'前端已更新，等导入完成并保存设置后刷新网页生效。'
+   if(result.isUpToDate)feedback.textContent='前端已是最新版本'
+   else{
+    pendingReload=true
+    feedback.textContent='前端已更新，即将自动刷新…'
+    setTimeout(reloadWhenSafe,900)
+   }
   }catch(error){
    feedback.textContent=error.name==='TimeoutError'?'更新超时，请稍后重试':error.message
   }finally{
-   update.disabled=false
+   update.disabled=pendingReload
    update.textContent='更新插件'
   }
  }
@@ -443,6 +469,7 @@ function mount(){
    }
    if(action==='backup'){status.textContent='已备份到 ~/st-memory/backups/'+data.name;return}
    if(action==='save'||action==='edit')invalidate()
+   for(const x of root.querySelectorAll('[data-options] input,[data-options] select,[data-options] textarea'))changed.delete(x)
    snapshot=data
    progress()
    const o=data.options
