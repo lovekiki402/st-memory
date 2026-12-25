@@ -126,7 +126,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.3.1</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.3.2</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-library hidden><summary>分类记忆 · 查看与管理</summary>
@@ -193,6 +193,11 @@ function mount(){
  #stm-dialog button[aria-pressed=true]{background:#295c4a!important;color:white!important}
  #stm-dialog fieldset{padding:0;margin:0;border:0;min-width:0}
  #stm-dialog summary{list-style:none;cursor:pointer;padding:12px 0;font-size:15px}
+ #stm-dialog [data-results] details{border-top:1px solid #ded1bc;padding-bottom:5px}
+ #stm-dialog [data-results] summary{display:block;position:relative;padding:11px 26px 8px 0;font-size:14px;font-weight:600}
+ #stm-dialog [data-results] summary::after{position:absolute;right:2px;top:9px;font-size:18px}
+ #stm-dialog [data-results] summary span{display:block;font-size:16px;font-weight:400;line-height:1.55;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+ #stm-dialog [data-results] details:not([open]) summary span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;max-height:3.1em}
  #stm-dialog summary::-webkit-details-marker{display:none}
  #stm-dialog details>summary::after{content:'＋';float:right;color:#77523b;font-weight:bold}
  #stm-dialog details[open]>summary::after{content:'−'}
@@ -318,14 +323,19 @@ function mount(){
     const b=button(grid,name+' '+(counts.get(name)||0),()=>{field('filter').value=name;cardPage=0;browseCards()})
     b.setAttribute('aria-pressed',String(field('filter').value===name))
    }
-   message.textContent=data.items.length?'点击记录可编辑 · 锁定项仅允许手动修改':'暂无匹配记忆'
+   message.textContent=data.items.length?'点击展开全文，再点收起':'暂无匹配记忆'
    results.replaceChildren()
    for(const item of data.items.slice(0,20)){
     const d=document.createElement('details'),title=document.createElement('summary')
-    title.textContent=(item.locked?'🔒 ':'')+item.category+' · '+item.layer+' · ★'+item.weight+(item.source!=null?' · 原文 #'+(item.source+1):'')+'\n'+item.body
-    title.style.whiteSpace='pre-line'
+    title.textContent=(item.locked?'🔒 ':'')+item.category+' · '+item.layer+' · ★'+item.weight+(item.source!=null?' · 原文 #'+(item.source+1):'')
+    const preview=document.createElement('span')
+    preview.textContent=item.body
+    title.append(preview)
     d.append(title)
-    d.ontoggle=()=>{if(d.open&&!d.querySelector('section'))d.append(editor(item))}
+    button(d,'编辑记忆',()=>{
+     if(!d.querySelector('section'))d.append(editor(item))
+     d.querySelector('textarea').focus()
+    })
     results.append(d)
    }
    if(cardPage)button(results,'上一页',()=>{cardPage-=20;browseCards()})
