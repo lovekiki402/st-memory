@@ -55,22 +55,25 @@ function showTokens(n){
 function mount(){
  const host=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings')
 
- const root=document.createElement('details')
+ const root=document.createElement('div')
  root.id='stm-panel'
- root.innerHTML=`<summary style="padding:12px 0;cursor:pointer"><b>长期记忆 · ST Memory</b></summary>
- <div role="status"></div><p>本轮注入 <b id="stm-tokens">0</b> tokens</p>
- <fieldset><legend>当前单人聊天</legend>
- <label><input type="checkbox" name="record"> 自动记录原文</label><br>
- <label><input type="checkbox" name="recall"> 自动召回</label>
- <details id="stm-api"><summary>模型 API 与后台摘要</summary>
- <p>开启后会逐条发送本聊天已记录的历史给模型，可能产生费用。仅在手机本机或 HTTPS 页面填写密钥。</p>
- <input class="text_pole" name="url" placeholder="https://…/v1">
- <input class="text_pole" name="model" placeholder="模型名称">
- <input class="text_pole" name="key" type="password" autocomplete="off" placeholder="API Key">
- <label><input type="checkbox" name="auto"> 自动摘要</label>
+ root.innerHTML=`<div class="stm-title">长期记忆</div>
+ <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
+ <fieldset>
+ <section>
+ <label>自动记录原文<input type="checkbox" name="record"></label>
+ <label>自动召回<input type="checkbox" name="recall"></label>
+ <details id="stm-api"><summary>模型与自动摘要</summary>
+ <p>自动摘要会逐条发送历史给模型，可能产生费用。仅在手机本机或 HTTPS 页面填写密钥。</p>
+ <label>接口地址<input name="url" placeholder="https://…/v1"></label>
+ <label>模型名称<input name="model" placeholder="模型 ID"></label>
+ <label>API 密钥<input name="key" type="password" autocomplete="off" placeholder="API Key"></label>
+ <label>自动摘要<input type="checkbox" name="auto"></label>
  </details>
- <div data-tools style="display:flex;flex-wrap:wrap;gap:5px"></div>
- <div data-list></div><div data-pages style="display:flex;gap:8px"></div></fieldset>`
+ <div data-save></div></section>
+ <details data-manage><summary>整理、导出与备份</summary><div data-tools></div></details>
+ <div class="stm-row"><strong>记忆记录</strong><span data-refresh></span></div>
+ <div data-list></div><div data-pages></div></fieldset>`
  const settings=document.createElement('div')
  settings.id='st-memory-settings'
  settings.className='extension_container'
@@ -82,32 +85,66 @@ function mount(){
  launch.id='stm-launch'
  launch.style.cssText='position:fixed;right:8px;bottom:24%;z-index:2147483646;padding:10px;border-radius:18px;background:#254744;color:white;border:1px solid #80bbb1;font-size:15px;cursor:pointer'
  const dialog=document.createElement('dialog')
- dialog.style.cssText='width:min(92vw,500px);max-height:80dvh;overflow:auto;overflow-wrap:anywhere;padding:14px;background:#20272c;color:#fff;border:1px solid #789;border-radius:16px;margin:auto'
+ dialog.id='stm-dialog'
+ dialog.setAttribute('aria-label','长期记忆')
+ const style=document.createElement('style')
+ style.textContent=`
+ #stm-dialog{box-sizing:border-box;color-scheme:light!important;width:min(94vw,520px);max-width:96vw;max-height:89dvh;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;padding:18px;margin:auto;background:#faf5eb!important;color:#35291f!important;border:1px solid #dbceb8;border-radius:22px;box-shadow:0 18px 64px #261b1440;font:16px/1.55 system-ui,sans-serif;text-align:left}
+ #stm-dialog::backdrop{background:#32261766}
+ #stm-dialog *{box-sizing:border-box;text-shadow:none!important;color:#35291f!important;letter-spacing:normal}
+ #stm-dialog fieldset{padding:0;margin:0;border:0;min-width:0}
+ #stm-dialog summary{list-style:none;cursor:pointer;padding:12px 0;font-size:15px}
+ #stm-dialog summary::-webkit-details-marker{display:none}
+ #stm-dialog details>summary::after{content:'＋';float:right;color:#77523b;font-weight:bold}
+ #stm-dialog details[open]>summary::after{content:'−'}
+ #stm-panel>.stm-title{font:bold 24px/1.5 serif;padding:3px 0;pointer-events:none}
+ #stm-panel>.stm-title::before{content:'✦';margin-right:9px;color:#ad6036}
+ #stm-dialog .stm-meta,#stm-dialog .stm-row,#stm-dialog label:has(input[type=checkbox]){display:flex;align-items:center;justify-content:space-between;gap:8px}
+ #stm-dialog .stm-meta{margin:8px 0 16px;flex-wrap:wrap;font-size:14px}
+ #stm-dialog [role=status]{color:#285844!important;font-weight:600}
+ #stm-dialog section,#stm-dialog [data-list]{background:#fffdf9!important;border:1px solid #ded1bc;padding:0 15px;border-radius:16px}
+ #stm-dialog label{display:block;padding:10px 0;font-size:16px}
+ #stm-dialog section>label,#stm-dialog [data-list] details+details{border-bottom:1px solid #e9dfd0}
+ #stm-dialog [data-list] details+details{border-bottom:0;border-top:1px solid #e9dfd0}
+ #stm-dialog input:not([type=checkbox]),#stm-dialog textarea{display:block;width:100%;min-width:0;border:1px solid #a79780;border-radius:10px;padding:10px;background:#fff!important;color:#291f19!important;-webkit-text-fill-color:#291f19!important;font:16px/1.5 system-ui;caret-color:#342218;margin:5px 0}
+ #stm-dialog textarea{min-height:125px;resize:vertical}
+ #stm-dialog input::placeholder{color:#6c6258!important;-webkit-text-fill-color:#6c6258!important;opacity:1}
+ #stm-dialog input[type=checkbox]{appearance:none!important;display:block;flex:none;width:46px;height:26px;padding:0;margin:0;border-radius:20px;border:0;cursor:pointer;background:radial-gradient(circle at 13px,#fff 9px,transparent 10px),#837a70!important}
+ #stm-dialog input[type=checkbox]:checked{background:radial-gradient(circle at 33px,#fff 9px,transparent 10px),#316854!important}
+ #stm-dialog button{display:inline-flex;align-items:center;justify-content:center;padding:8px 13px;border:1px solid #ddcdb6;border-radius:11px;background:#f5ebda!important;min-height:42px;font:600 15px system-ui;cursor:pointer;box-shadow:none}
+ #stm-dialog button:hover{border-color:#76614e}
+ #stm-dialog>button{float:right}
+ #stm-dialog [data-save] button,#stm-dialog [data-list] button{background:#295c4a!important;color:white!important;width:100%!important;border:0;margin:3px 0 14px}
+ #stm-dialog [data-tools],#stm-dialog [data-pages]{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+ #stm-dialog .stm-row{margin:4px 0 10px;font-size:18px}
+ #stm-dialog p{font-size:15px;white-space:pre-wrap;max-height:180px;overflow:auto}
+ #stm-dialog [data-list] summary{font-size:16px;padding:14px 0}
+ #stm-dialog [data-list]:empty{display:none}
+ #stm-dialog :focus-visible{outline:2px solid #98602b;outline-offset:2px}
+ `
+ document.head.append(style)
  const close=document.createElement('button')
  close.type='button'
  close.textContent='关闭'
- close.className='menu_button'
+ close.className='stm-close'
  close.style.cssText='width:auto;margin-left:auto'
  close.onclick=()=>dialog.close()
  dialog.append(close)
+ dialog.append(root)
  document.body.append(launch,dialog)
  launch.onclick=()=>{
   if(dialog.open)return
   if(!dialog.isConnected)document.body.append(dialog)
-  dialog.append(root)
+  dialog.scrollTop=0
   dialog.showModal()
-  if(!root.open)root.open=true
-  else load()
+  load()
  }
- dialog.onclose=()=>{
-  root.open=false
-
- }
+ dialog.onclose=()=>{sequence++}
  const el=s=>root.querySelector(s),field=n=>el('[name="'+n+'"]'),status=el('[role=status]')
  let page=0,loaded,sequence=0
  function button(parent,title,fn){
   const b=document.createElement('button')
-  b.type='button';b.className='menu_button';b.style.cssText='width:auto;min-height:38px'
+  b.type='button';b.className='stm-action';b.style.cssText='width:auto;min-height:38px'
   b.textContent=title;b.onclick=fn;parent.append(b)
   return b
  }
@@ -143,13 +180,16 @@ function mount(){
    field('key').placeholder=data.hasKey?'密钥已保存，留空保留（换地址需重填）':'API Key'
    el('#stm-api').hidden=!data.admin
    const tools=el('[data-tools]');tools.replaceChildren()
-   button(tools,'保存设置',()=>load('save',Object.fromEntries([...root.querySelectorAll('input')].map(x=>[x.name,x.type==='checkbox'?x.checked:x.value.trim()]))))
+   el('[data-save]').replaceChildren()
+   el('[data-refresh]').replaceChildren()
+   button(el('[data-save]'),'保存设置',()=>load('save',Object.fromEntries([...root.querySelectorAll('input')].map(x=>[x.name,x.type==='checkbox'?x.checked:x.value.trim()]))))
    if(data.admin)button(tools,'立即摘要一条',()=>load('run'))
    button(tools,'重建索引',()=>load('rebuild'))
    button(tools,'导出聊天',()=>load('export'))
    if(data.admin)button(tools,'全库备份',()=>load('backup'))
-   button(tools,'刷新',()=>load())
+   button(el('[data-refresh]'),'刷新',()=>load())
    const list=el('[data-list]');list.replaceChildren()
+   if(!data.items.length)list.textContent='暂无记录，生成回复后点刷新查看。'
    for(const item of data.items){
     const d=document.createElement('details'),s=document.createElement('summary'),area=document.createElement('textarea')
     let raw=item.raw
@@ -180,14 +220,16 @@ function mount(){
    callback:()=>{launch.onclick();return ''}
   }))
  }
- root.ontoggle=()=>{if(root.open)load()}
+
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
   sequence++;loaded=null;page=0;showTokens(0)
   el('[data-list]').replaceChildren()
+  el('[data-save]').replaceChildren()
+  el('[data-refresh]').replaceChildren()
   el('[data-tools]').replaceChildren()
   el('[data-pages]').replaceChildren()
   for(const x of root.querySelectorAll('input'))if(x.type!=='checkbox')x.value=''
-  if(root.open)load()
+  if(dialog.open)load()
  })
 }
 if(typeof document!=='undefined')mount()

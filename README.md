@@ -1,4 +1,4 @@
-# ST Memory 0.2.3
+# ST Memory 0.2.4
 
 SillyTavern 单人聊天记忆扩展和服务端插件。需要支持 node:sqlite 的 Node.js，建议 Node 24 或 26。Git 仓库仅存源码。前端可在酒馆中安装和更新，后端单独运行在手机酒馆进程中。
 
