@@ -137,3 +137,27 @@ test('动态只取最新值，历史重写恢复前值，后台任务跨聊天�
  db.sync('a',{rev:db.state('a').rev,start:2,rows:['变化']})
  assert.equal(m.recall('a','').cards[0].body,'受伤')
 })
+test('伏笔闭合、证据核验、检索隔离、回退和手动重开',t=>{
+ const db=plugin.open(':memory:')
+ t.after(()=>db.close())
+ const k='x',m=db.memory
+ db.save(k,{mode:'st',auto:true,interval:1})
+ const {rev}=db.sync(k,{rev:'',start:0,rows:['谁留下了银钥匙','疑问','真相是林夏留下的','4','5','6']})
+ const finish=entries=>m.finish(k,m.claim(k).token,JSON.stringify(entries))
+ assert.ok(finish([{category:'剧情伏笔',body:'银钥匙主人未知',weight:4,source:0}]))
+ const card=m.browse(k)[0]
+ const close={close:card.id,source:2,quote:'不存在的句子',reason:'林夏留下银钥匙'}
+ assert.equal(finish([close]),false)
+ assert.equal(m.cursor(k).pos,2)
+ assert.ok(finish([{...close,quote:'林夏留下的'}]))
+ assert.equal(m.browse(k,'','林夏',0,'closed').length,1)
+ assert.equal(m.browse(k,'','',0,'active').length,0)
+ assert.equal(db.recall(k,'银钥匙').cards.length,0)
+ assert.equal(db.recall(k,'银钥匙').hits.length,0)
+ db.sync(k,{rev,start:2,rows:['尚未揭晓']})
+ assert.equal(m.browse(k)[0].reason,null)
+ const manual=reason=>m.resolve(k,card.id,m.browse(k)[0].version,reason)
+ manual('结局')
+ manual(null)
+ assert.equal(m.browse(k)[0].body,card.body)
+})

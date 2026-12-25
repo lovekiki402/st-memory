@@ -172,21 +172,23 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.4.1</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.5.0</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-library hidden><summary>分类记忆 · 查看与管理</summary>
- <div data-grid></div>
+ <details data-categories><summary>分类总览</summary><div data-grid></div></details>
+ <select name="phase" aria-label="闭合状态" hidden><option value="active">当前记忆</option><option value="closed">已闭合 · 存档</option><option value="all">全部状态</option></select>
  <select name="filter" aria-label="分类筛选"></select>
  <input name="find" placeholder="搜索记忆内容" maxlength="200">
  <button data-find>搜索</button> <button data-add>＋ 手动添加</button>
- <p data-card-status></p><div data-results></div></details>
- <section id="stm-history"  hidden>
- <div class="stm-row"><strong>历史记忆导入</strong><b data-percent></b></div>
+ <details data-matches><summary>记忆列表 <span data-match-count></span></summary>
+ <p data-card-status></p><div data-results></div></details></details>
+ <details id="stm-history" hidden>
+ <summary>历史记忆导入 · <b data-percent></b></summary>
  <progress aria-label="导入进度"></progress>
  <div data-progress></div><div data-message role="status"></div>
  <button type="button" data-import>开始导入</button>
- </section>
+ </details>
  <fieldset>
  <section data-options>
  <details data-perf hidden><summary>长聊天性能 · 上下文管理</summary>
@@ -294,7 +296,7 @@ function mount(){
   if(dialog.open)return
   if(!dialog.isConnected)document.body.append(dialog)
   dialog.scrollTop=0
-  el("[data-records]").open=false
+  for(const section of root.querySelectorAll('[data-records],[data-matches],[data-categories],#stm-history,[data-library]'))section.open=false
   dialog.showModal()
   load()
  }
@@ -394,13 +396,14 @@ function mount(){
   if(!snapshot?.categories||loaded!==scope(context()))return
   const seq=++cardSeq
   try{
-   const data=await memoryAction(loaded,'cards',{category:field('filter').value,q:field('find').value,offset:cardPage})
+   const data=await memoryAction(loaded,'cards',{status:field('phase').value,category:field('filter').value,q:field('find').value,offset:cardPage})
    if(seq!==cardSeq)return
    const counts=new Map(data.counts.map(x=>[x.category,x.n]))
+   el('[data-match-count]').textContent='· '+(field('filter').value||'全部分类')+' · '+(data.items.length>20?'20+':data.items.length)+' 条'
    const grid=el('[data-grid]')
    grid.replaceChildren()
    for(const name of snapshot.categories){
-    const b=button(grid,name+' '+(counts.get(name)||0),()=>{field('filter').value=name;cardPage=0;browseCards()})
+    const b=button(grid,name+' '+(counts.get(name)||0),()=>{field('filter').value=name;el('[data-matches]').open=true;cardPage=0;browseCards()})
     b.setAttribute('aria-pressed',String(field('filter').value===name))
    }
    message.textContent=data.items.length?'点击展开全文，再点收起':'暂无匹配记忆'
@@ -409,12 +412,45 @@ function mount(){
     const d=document.createElement('details'),title=document.createElement('summary')
     title.textContent=(item.locked?'🔒 ':'')+item.category+' · '+item.layer+' · ★'+item.weight+(item.source!=null?' · 原文 #'+(item.source+1):'')
     const preview=document.createElement('span')
-    preview.textContent=item.body
+    preview.textContent=(item.reason?'【已闭合】':'')+item.body
     title.append(preview)
     d.append(title)
+    if(snapshot.archive){
+     const target=loaded
+     const change=async reason=>{
+      if(scope(context())!==target||!d.isConnected)return
+      try{
+       await memoryAction(target,'resolve',{id:item.id,version:item.version,reason})
+       if(scope(context())===target){
+        invalidate()
+        cardPage=0
+        await browseCards()
+        message.textContent=reason?'已保存结局，可在「已闭合 · 存档」查看':'已恢复为当前记忆'
+       }
+      }catch(e){message.textContent=e.message}
+     }
+     if(item.reason){
+      const ending=document.createElement('p')
+      ending.textContent='结局 · '+item.reason+(item.evidence!=null?'（原文 #'+(item.evidence+1)+'）':'（手动闭合）')
+      d.append(ending)
+      button(d,'重新打开',()=>change(null))
+     }else{
+      const form=document.createElement('details')
+      const heading=document.createElement('summary'),reason=document.createElement('textarea')
+      heading.textContent='闭合并归档'
+      reason.placeholder='记录真相、结局或约定如何完成'
+      reason.maxLength=600
+      form.append(heading,reason)
+      button(form,'确认闭合',()=>{
+       if(reason.value.trim())change(reason.value.trim())
+       else reason.focus()
+      })
+      d.append(form)
+     }
+    }
     button(d,'编辑记忆',()=>{
      if(!d.querySelector('section'))d.append(editor(item))
-     d.querySelector('textarea').focus()
+     d.querySelector('section textarea').focus()
     })
     results.append(d)
    }
@@ -423,8 +459,8 @@ function mount(){
   }catch(e){if(seq===cardSeq)message.textContent=e.message}
  }
  library.ontoggle=()=>{if(library.open)browseCards()}
- field('filter').onchange=el('[data-find]').onclick=()=>{cardPage=0;browseCards()}
- el('[data-add]').onclick=()=>results.prepend(editor())
+ field('phase').onchange=field('filter').onchange=el('[data-find]').onclick=()=>{cardPage=0;el('[data-matches]').open=true;browseCards()}
+ el('[data-add]').onclick=()=>{el('[data-matches]').open=true;results.prepend(editor())}
  let snapshot,notice=''
  function progress(){
   const total=context().chat?.length||0
@@ -540,9 +576,11 @@ function mount(){
    field('key').value=''
    field('key').placeholder=data.hasKey?'密钥已保存，留空保留（换地址需重填）':'API Key'
    library.hidden=!data.categories
+   field('phase').hidden=!data.archive
    if(!Number.isInteger(o.keep))el('[data-backlog]').textContent=''
    el('[data-version]').textContent=data.categories?'已提取至第 '+data.processed+' 条'+(data.failures?' · 失败 '+data.failures+' 次':''):'请在 Termux 更新后端并重启酒馆以启用分类记忆'
    el('#stm-api').hidden=!data.categories
+   if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){
     const selected=field('filter').value
@@ -585,6 +623,8 @@ function mount(){
      field('filter').value=''
      field('find').value=''
      cardPage=0
+     field('phase').value='active'
+     el('[data-categories]').open=true
      library.open=true
      await load()
     }catch(error){
@@ -646,10 +686,11 @@ function mount(){
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
   cardSeq++;cardPage=0;library.hidden=true;results.replaceChildren();el('[data-grid]').replaceChildren()
   el('[data-report]').textContent=''
+  field('phase').value='active'
   field('prompt').value='';field('filter').replaceChildren();el('[data-version]').textContent=''
   metrics=null;clearTimeout(idleTimer);pendingChat=null
   job=null;snapshot=null;notice='';history.hidden=true
-  el("[data-records]").open=false
+  for(const section of root.querySelectorAll('[data-records],[data-matches],[data-categories],#stm-history,[data-library]'))section.open=false
   el("[data-total]").textContent=""
   sequence++;loaded=null;page=0;showTokens(0)
   el('[data-list]').replaceChildren()
