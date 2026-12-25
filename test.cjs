@@ -36,3 +36,20 @@ test('浏览器同源检索、注入和切换清空',async()=>{
  listener()
  assert.equal(prompt,'')
 })
+test('历史分批提交、只读召回、重启续传和重复请求',t=>{
+ const file=require('node:os').tmpdir()+'/'+require('node:crypto').randomUUID()+'.sqlite'
+ let db=plugin.open(file)
+ t.after(()=>{db.close();require('fs').unlinkSync(file)})
+ const first={rev:'',start:0,rows}
+ const {rev}=db.sync('old',first)
+ assert.equal(db.sync('old',first),null)
+ assert.equal(db.sync('old',{rev,start:rows.length,rows:[]}).rev,rev)
+ assert.equal(db.search('old','铜钥匙').length,1)
+ db.close()
+ db=plugin.open(file)
+ const cursor=db.state('old')
+ const next={rev:cursor.rev,start:cursor.n,rows:['新消息']}
+ assert.equal(db.sync('old',next).n,6)
+ assert.equal(db.sync('old',next),null)
+ assert.equal(db.list('old').length,6)
+})
