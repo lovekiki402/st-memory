@@ -22,6 +22,8 @@ require('node:test')('panel and upgrade',async t=>{
  assert.equal((await call('run')).processed,5)
  assert.equal((await call('cards')).items[0].body,'测试摘要')
  assert.equal((await call('panel')).categories.length,12)
+ const sync={rows:[],start:5,rev:(await call('panel')).rev,query:''}
+ assert.equal((await call(undefined,sync)).trim,false)
  assert.equal((await call('save',{...opts,mode:'st',auto:true})).options.mode,'st')
  assert.equal((await call('export')).length,5)
  assert.ok((await call('backup')).name)

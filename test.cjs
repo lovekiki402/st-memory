@@ -99,7 +99,7 @@ test('万层聊天只裁剪已提取副本，保护积压、关闭时恢复及�
  const chat=Array.from({length:10000},(_,i)=>({mes:'发言'+i,send_date:i}))
  const c={characters:[{avatar:'a'}],characterId:0,chatId:'x',chat,
  eventSource:{on(){}},eventTypes:{},getRequestHeaders:()=>({}),setExtensionPrompt(){},getTokenCountAsync:async()=>80}
- const result={rev:'v',n:chat.length,keep:24,processed:9990,trim:true,hits:[{text:'共同经历'}]}
+ const result={rev:'v',n:chat.length,keep:24,processed:9990,ranges:[[0,9990]],cards:[{layer:'摘要',body:'共同经历',stop:9990}],trim:true,hits:[{text:'共同经历'}]}
  const env={SillyTavern:{getContext:()=>c},AbortSignal,TextEncoder,console,fetch:async(url,opts)=>{
   assert.ok((JSON.parse(opts.body).rows?.length||0)<=4)
   return {ok:true,json:async()=>result}
@@ -113,10 +113,22 @@ test('万层聊天只裁剪已提取副本，保护积压、关闭时恢复及�
   return copy.length
  }
  assert.equal(await run(),24)
- assert.equal(await run({processed:9500}),500)
+ assert.equal(await run({processed:9500,ranges:[[0,9500]]}),500)
  assert.equal(await run({trim:false}),10000)
  assert.equal(await run({trim:true},true),10000)
- assert.equal(await run({hits:[]}),10000)
+ assert.equal(await run({ranges:[[0,100],[200,9500]]}),600)
+ assert.equal(await run({ranges:[[0,100],[99,9500]]}),10000)
+ assert.equal(await run({ranges:[[0,9500]],cards:[{layer:'摘要',body:'手写'}]}),10000)
+ let injected=''
+ c.setExtensionPrompt=(_,text)=>injected=text
+ c.getTokenCountAsync=async text=>text.includes('额外')?180:80
+ assert.equal(await run({budget:128,cards:[{layer:'章节',body:'章节梗概',stop:5000}],hits:[{text:'额外'}]}),5000)
+ assert.match(injected,/章节梗概/)
+ assert.doesNotMatch(injected,/额外/)
+ c.getTokenCountAsync=async()=>200
+ assert.equal(await run(),10000)
+ assert.equal(injected,'')
+ assert.equal(await run({cards:[]}),10000)
  await env.stMemoryRecall(chat,12000)
  assert.equal(chat.length,10000)
 })
@@ -160,4 +172,27 @@ test('伏笔闭合、证据核验、检索隔离、回退和手动重开',t=>{
  manual('结局')
  manual(null)
  assert.equal(m.browse(k)[0].body,card.body)
+})
+
+test('三级摘要只覆盖完整批次，回退撤销上层，连续失败暂停可手动重试',t=>{
+ const db=plugin.open(':memory:'),m=db.memory,k='story'
+ t.after(()=>db.close())
+ db.save(k,{mode:'st',auto:true,interval:5})
+ const rows=Array.from({length:290},(_,i)=>'消息'+i)
+ rows[260]='长'.repeat(1801)
+ const {rev}=db.sync(k,{rev:'',start:0,rows})
+ const submit=(source,force=false)=>m.finish(k,m.claim(k,force).token,JSON.stringify([
+  {category:'场景记忆',source,weight:4,layer:'摘要',body:'发现线索'+source+'。'}]))
+ for(let i=0;i<250;i+=10)assert.ok(submit(i))
+ assert.deepEqual(m.overview(k).map(x=>x.n),[25,5,1])
+ assert.ok(m.finish(k,m.claim(k).token,'[]'))
+ assert.ok(submit(260))
+ for(let i=0;i<3;i++)assert.equal(m.finish(k,m.claim(k).token,'invalid'),false)
+ assert.equal(m.claim(k),null)
+ assert.ok(submit(270,true))
+ assert.deepEqual(m.recall(k,'').ranges,[[0,250],[270,280]])
+ assert.deepEqual(m.recall('other','').ranges,[])
+ db.sync(k,{rev,start:249,rows:['重写']})
+ assert.deepEqual(m.overview(k).map(x=>x.n),[24,4])
+ assert.deepEqual(m.recall(k,'').ranges,[[0,240]])
 })
