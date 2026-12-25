@@ -73,6 +73,8 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
+ <div class="stm-meta"><span>ST Memory · v0.2.6</span><button type="button" data-update>更新插件</button></div>
+ <div data-update-status role="status"></div>
  <section id="stm-history" hidden>
  <div class="stm-row"><strong>历史记忆导入</strong><b data-percent></b></div>
  <progress aria-label="导入进度"></progress>
@@ -166,6 +168,36 @@ function mount(){
  }
  dialog.onclose=()=>{sequence++}
  const el=s=>root.querySelector(s),field=n=>el('[name="'+n+'"]'),status=el('[role=status]')
+ const update=el('[data-update]'),feedback=el('[data-update-status]')
+ update.onclick=async()=>{
+  if(update.disabled)return
+  update.disabled=true
+  update.textContent='检查中…'
+  feedback.textContent=''
+  try{
+   const signal=AbortSignal.timeout(60000)
+   const list=await fetch('/api/extensions/discover',{signal,cache:'no-store'})
+   if(!list.ok)throw Error('无法读取扩展列表')
+   const matches=(await list.json()).filter(x=>x.name==='third-party/st-memory')
+   if(matches.length!==1||!['local','global'].includes(matches[0].type))
+    throw Error('请在酒馆扩展管理中确认仅安装了一份 st-memory')
+   update.textContent='更新中…'
+   const response=await fetch('/api/extensions/update',{
+    method:'POST',signal,headers:context().getRequestHeaders(),
+    body:JSON.stringify({extensionName:'st-memory',global:matches[0].type==='global'})
+   })
+   if(response.status===403)throw Error('需要管理员权限，请使用管理员账号更新')
+   if(!response.ok)throw Error('更新失败，请检查 GitHub 连接及是否通过酒馆安装（HTTP '+response.status+'）')
+   const result=await response.json()
+   if(typeof result.isUpToDate!=='boolean')throw Error('无法确认更新结果，请查看酒馆日志')
+   feedback.textContent=result.isUpToDate?'前端已是最新版本':'前端已更新，等导入完成并保存设置后刷新网页生效。'
+  }catch(error){
+   feedback.textContent=error.name==='TimeoutError'?'更新超时，请稍后重试':error.message
+  }finally{
+   update.disabled=false
+   update.textContent='更新插件'
+  }
+ }
  let page=0,loaded,sequence=0
  const history=el('#stm-history'),control=el('[data-import]')
  let snapshot,notice=''
