@@ -264,3 +264,23 @@ test('多人快照区分同名人物，新增角色和文字好感不串入单�
  assert.equal(Object.keys(env.readBook(c,'林').values).length,0)
  assert.deepEqual(Object.keys(env.readBook(c,'a').values),['人物 · 林 (a) · 好感'])
 })
+
+test('剧情日期、缺页提示、变化分类和闭合取消提醒',t=>{
+ const c={characters:[{}],characterId:0,chatId:'x',chat:[{}],eventSource:{on(){}},eventTypes:{}}
+ const env={SillyTavern:{getContext:()=>c},STBaiBaiBook:{getSnapshot(){}}}
+ require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
+ assert.equal(env.storyDate('2024/10/2 12:00'),'2024-10-02')
+ assert.equal(env.storyDate('2024年2月30日'),'')
+ const snap={apiVersion:1,chat:{id:'x',length:1},coverage:{complete:false,missingAiFloors:[0]},vars:{engine_meta:{system_name:'Baibaoshu_Memory_Engine_Vars',version:'2.0'}}}
+ assert.match(env.readBook(c,'',true,snap).warning,/缺少第 1 楼/)
+ const db=plugin.open(':memory:'),m=db.memory
+ t.after(()=>db.close())
+ db.variables('x',{'时间':'2024/10/2','人物 · 甲 · 好感':'55','物品 · 伞':'1','人物 · 甲 · 状态':'休息'})
+ for(const group of ['时间地点','关系变化','物品流转','人物状态'])assert.equal(db.changes('x',0,group).length,1)
+ m.put('x',{category:'剧情伏笔',body:'约定揭晓',weight:4})
+ const {id,version}=m.browse('x')[0]
+ m.deadline('x',id,version,'2024-10-02')
+ assert.equal(m.upcoming('x').length,1)
+ m.resolve('x',id,m.browse('x')[0].version,'完成')
+ assert.equal(m.upcoming('x').length,0)
+})

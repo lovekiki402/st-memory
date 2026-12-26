@@ -69,6 +69,12 @@ async function memoryAction(chat,action,extra={}){
  if(!r.ok)throw Error(r.status===409?'记录已变化，请刷新':r.status===422?'提取结果无效，未推进进度':'记忆服务 HTTP '+r.status)
  return r.json()
 }
+function storyDate(value){
+ const m=String(value||'').match(/^(\d{4})[年./-](\d{1,2})[月./-](\d{1,2})(?:日|\b)/)
+ if(!m)return ''
+ const date=m[1]+'-'+m[2].padStart(2,'0')+'-'+m[3].padStart(2,'0')
+ return Number.isFinite(Date.parse(date))&&new Date(date).toISOString().startsWith(date)?date:''
+}
 function readBook(c,actor='',all=false,snapshot){
  try{
   const api=globalThis.STBaiBaiBook
@@ -118,7 +124,7 @@ function readBook(c,actor='',all=false,snapshot){
   for(const item of p.inventory||[]){
    if(item?.item_name)add('物品 · '+item.item_name,item.count,item.position)
   }
-  const people=[],publicValues={...values}
+  const plans=[],people=[],publicValues={...values}
   for(const [id,person] of actors){
    const display=person.name||id
    const name=counts.get(display)>1?display+' ('+id+')':display
@@ -137,12 +143,18 @@ function readBook(c,actor='',all=false,snapshot){
    for(const [key,label] of Object.entries({trust:'信任',tacit_understanding:'默契',conflict:'冲突',distance:'距离'}))
     add(prefix+label,a?.dimensions?.[key]?.level)
    for(const plan of person.pending_plans||[]){
-    if(plan?.content)add('计划 · '+name+' · '+(plan.plan_id||plan.content.slice(0,60)),plan.target_time,plan.content)
+    if(!plan?.content)continue
+    const key='计划 · '+name+' · '+(plan.plan_id||plan.content.slice(0,60))
+    add(key,plan.target_time,plan.content)
+    const due=storyDate(plan.target_time)
+    if(due&&values[key])plans.push({due,body:name+' · '+plan.content})
    }
   }
   const complete=s.coverage?.complete===true
-  const status='已连接 · '+(role?(role.name||name):'未匹配唯一角色，仅注入公共状态')+' · 识别 '+people.length+' 人'+(complete?'':' · 摘要不完整，暂停同步与注入')
-  return {status,values,safe,complete,people,publicValues,range:v.global_rules?.affection_score_range}
+  const status='已连接 · '+(role?(role.name||name):'未匹配唯一角色，仅注入公共状态')+' · 识别 '+people.length+' 人'
+  const missing=(s.coverage?.missingAiFloors||[]).filter(i=>Number.isInteger(i)&&i>=0).map(i=>i+1)
+  const warning=complete?'':'摘要不完整，变量可能过期。仅预览，暂停写入和注入。'+(missing.length?'缺少第 '+missing.join('、')+' 楼（从 1 计）':'')
+  return {status,warning,plans,values,safe,complete,people,publicValues,range:v.global_rules?.affection_score_range}
  }catch{return {status:'柏宝书数据异常，已暂停'}}
 }
 let bookTimer,bookConfig,bookLast='',bookState=()=>{},bookNotify=()=>{}
@@ -162,7 +174,7 @@ function scheduleBook(config){
    const snapshot=globalThis.STBaiBaiBook.getSnapshot()
    const live=readBook(context(),cfg.bbsActor,cfg.bbsAll,snapshot)
    bookNotify(cfg.bbsAll?live:readBook(context(),cfg.bbsActor,true,snapshot))
-   if(!live.complete)return bookState('同步暂停 · '+live.status)
+   if(!live.complete){bookLast='';return bookState('')}
    if(!Object.keys(live.values).length)return bookState('同步暂停 · 没有可记录的变量')
    if(Object.keys(live.values).length>300||Object.entries(live.values).some(([k,v])=>k.length>200||v.length>600))
     return bookState('同步暂停 · 超过 300 项、字段名 200 字或单项 600 字限制')
@@ -317,9 +329,15 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.7.1</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.7.2</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
+ <details data-story><summary>故事时间线 · <span data-due-count>伏笔提醒</span></summary>
+ <div data-due></div>
+ <p>按同步顺序倒排。日期来自剧情，缺少剧情日期时显示记录时间。伏笔可在记忆列表中指定到期日。</p>
+ <details data-log><summary>变化记录</summary>
+ <select data-kind aria-label="时间线分类"><option>全部</option><option>时间地点</option><option>关系变化</option><option>物品流转</option><option>人物状态</option><option>计划</option></select>
+ <div data-book-log></div></details></details>
  <details data-library hidden><summary>分类记忆 · 查看与管理</summary>
  <details data-categories><summary>分类总览</summary><div data-grid></div></details>
  <select name="phase" aria-label="闭合状态" hidden><option value="active">当前记忆</option><option value="closed">已闭合 · 存档</option><option value="all">全部状态</option></select>
@@ -345,7 +363,7 @@ function mount(){
  <p>保存后生效。注入会把筛选后的变量发给聊天模型。多人同步仅用于本地记录，注入只含公共状态和所选角色。秘密按字面过滤，无法识别改写。</p>
  <button type="button" data-check-book>检测连接</button>
  <details><summary>当前变量</summary><div data-book-values></div></details>
- <details data-log><summary>变化记录</summary><div data-book-log></div></details>
+ <button type="button" data-view-log>打开变化记录</button>
  </details>
  <details data-perf hidden><summary>长聊天性能 · 上下文管理</summary>
  <div data-backlog></div><p id="stm-metrics"></p>
@@ -453,7 +471,7 @@ function mount(){
   if(dialog.open)return
   if(!dialog.isConnected)document.body.append(dialog)
   dialog.scrollTop=0
-  for(const section of root.querySelectorAll('[data-records],[data-matches],[data-categories],[data-book],[data-book] details,#stm-history,[data-library]'))section.open=false
+  for(const section of root.querySelectorAll('[data-story],[data-log],[data-records],[data-matches],[data-categories],[data-book],[data-book] details,#stm-history,[data-library]'))section.open=false
   dialog.showModal()
   load()
  }
@@ -464,13 +482,30 @@ function mount(){
   if(stamp!==undefined)el('[data-stamp]').textContent=stamp?'上次同步成功 · '+new Date(stamp).toLocaleString():'暂无成功同步记录'
   if(stamp&&el('[data-log]').open)bookHistory()
  }
+ let lastBook
+ function reminders(){
+  const today=storyDate(lastBook?.publicValues?.['时间'])
+  const box=el('[data-due]')
+  const entries=[...(snapshot?.upcoming||[]),...(lastBook?.plans||[])].sort((a,b)=>a.due.localeCompare(b.due))
+  const due=today&&lastBook.complete?entries.filter(x=>x.due<=today).length:0
+  el('[data-due-count]').textContent=due?'到期 '+due+' 项':'伏笔提醒'
+  box.textContent=lastBook?.complete&&today?'剧情日期 '+today:'缺少可靠剧情日期，暂不判断到期'
+  for(const item of entries){
+   const row=document.createElement('p')
+   row.textContent=(today&&lastBook.complete&&item.due<=today?'已到期 · ':'')+item.due+' · '+item.body
+   box.append(row)
+  }
+ }
+ el('[data-view-log]').onclick=()=>{el('[data-story]').open=true;el('[data-log]').open=true;el('[data-story]').scrollIntoView()}
  bookNotify=(live,selected=field('bbsActor').value)=>{
   const select=field('bbsActor')
   select.replaceChildren(new Option('自动匹配角色卡', ''))
   for(const person of live.people||[])select.add(new Option(person.name,person.id))
   if(selected&&![...select.options].some(x=>x.value===selected))select.add(new Option(selected+'（已保存）',selected))
   select.value=selected
-  el('[data-book-status]').textContent=live.status
+  lastBook=live
+  reminders()
+  el('[data-book-status]').textContent=[live.status,live.warning].filter(Boolean).join(' · ')
   const box=el('[data-book-values]')
   const expanded=new Set([...box.querySelectorAll('details[open]')].map(x=>x.dataset.person))
   box.replaceChildren()
@@ -513,12 +548,15 @@ function mount(){
  const previewBook=()=>bookNotify(readBook(context(),field('bbsActor').value,true))
  field('bbsActor').onchange=previewBook
  el('[data-check-book]').onclick=()=>{previewBook();bookLast='';scheduleBook()}
+ let logSeq=0
+ el('[data-kind]').onchange=()=>bookHistory()
  async function bookHistory(offset=0){
+  const ticket=++logSeq
   const chat=scope(context()),box=el('[data-book-log]')
   box.textContent='读取中…'
   try{
-   const {changes}=await memoryAction(chat,'bbsHistory',{offset})
-   if(chat!==scope(context()))return
+   const {changes}=await memoryAction(chat,'bbsHistory',{offset,filter:el('[data-kind]').value})
+   if(ticket!==logSeq||chat!==scope(context()))return
    box.textContent=changes.length?'':'暂无记录'
    for(const x of changes.slice(0,20)){
     const row=document.createElement('p')
@@ -652,10 +690,24 @@ function mount(){
        if(scope(context())===target){
         invalidate()
         cardPage=0
-        await browseCards()
+        await load()
         message.textContent=reason?'已保存结局，可在「已闭合 · 存档」查看':'已恢复为当前记忆'
        }
       }catch(e){message.textContent=e.message}
+     }
+     if(!item.reason&&['剧情伏笔','承诺约定'].includes(item.category)){
+      const date=document.createElement('input')
+      date.type='date';date.value=item.due||'';date.setAttribute('aria-label','剧情到期日')
+      d.append(date)
+      button(d,'保存到期日（留空取消）',async()=>{
+       try{
+        const result=await memoryAction(target,'deadline',{id:item.id,version:item.version,due:date.value})
+        if(scope(context())!==target)return
+        snapshot.upcoming=result.upcoming
+        reminders()
+        await browseCards()
+       }catch(e){message.textContent=e.message}
+      })
      }
      if(item.reason){
       const ending=document.createElement('p')
@@ -798,7 +850,7 @@ function mount(){
     bookState(!o.bbs?'只读同步未开启':o.record===false?'请开启自动记录原文':'等待同步',data.lastSync)
     bookNotify(readBook(context(),o.bbsActor,true),o.bbsActor)
     scheduleBook({bbs:o.bbs,bbsAll:o.bbsAll,bbsActor:o.bbsActor,record:o.record})
-   }else el('[data-book-status]').textContent='请更新后端至 0.7.1'
+   }else el('[data-book-status]').textContent='请更新后端至 0.7.2'
 
    el('[data-perf]').hidden=!Number.isInteger(o.keep)
    const total=context().chat?.length||0
@@ -922,6 +974,7 @@ function mount(){
  }
 
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
+  snapshot=null;logSeq++;el('[data-kind]').value='全部'
   bookNotify({status:''},'')
   bookState('',0)
   el('[data-book-log]').replaceChildren()
@@ -931,7 +984,7 @@ function mount(){
   field('prompt').value='';field('filter').replaceChildren();el('[data-version]').textContent=''
   metrics=null;clearTimeout(idleTimer);pendingChat=null
   job=null;snapshot=null;notice='';history.hidden=true
-  for(const section of root.querySelectorAll('[data-records],[data-matches],[data-categories],[data-book],[data-book] details,#stm-history,[data-library]'))section.open=false
+  for(const section of root.querySelectorAll('[data-story],[data-log],[data-records],[data-matches],[data-categories],[data-book],[data-book] details,#stm-history,[data-library]'))section.open=false
   el("[data-total]").textContent=""
   sequence++;loaded=null;page=0;showTokens(0)
   el('[data-list]').replaceChildren()

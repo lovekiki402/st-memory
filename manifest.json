@@ -1,1 +1,1 @@
-{"display_name":"ST Memory","author":"ST Memory","version":"0.7.1","loading_order":1000,"requires":[],"optional":[],"js":"client.js","generate_interceptor":"stMemoryRecall"}
+{"display_name":"ST Memory","author":"ST Memory","version":"0.7.2","loading_order":1000,"requires":[],"optional":[],"js":"client.js","generate_interceptor":"stMemoryRecall"}

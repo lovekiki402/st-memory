@@ -21,6 +21,7 @@ function cards(db,sql,transaction,state,prefs){
  CREATE TABLE IF NOT EXISTS tags(k TEXT,w TEXT,id INTEGER,PRIMARY KEY(k,w,id));
  CREATE INDEX IF NOT EXISTS tag_id ON tags(id);
  CREATE TRIGGER IF NOT EXISTS card_delete AFTER DELETE ON cards BEGIN DELETE FROM tags WHERE id=old.id; END;
+ CREATE TABLE IF NOT EXISTS deadlines(id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,due TEXT);
  CREATE TABLE IF NOT EXISTS endings(id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,k TEXT,reason TEXT,evidence INTEGER);
  CREATE INDEX IF NOT EXISTS ending_source ON endings(k,evidence);
  CREATE VIEW IF NOT EXISTS active_cards AS SELECT * FROM cards c WHERE NOT EXISTS(SELECT 1 FROM endings e WHERE e.id=c.id);
@@ -99,7 +100,7 @@ function cards(db,sql,transaction,state,prefs){
   })
  }
  function browse(k,category='',q='',offset=0,status='all'){
-  return sql(`SELECT c.id,category,body,layer,slot,weight,locked,source,version,e.reason,e.evidence
+  return sql(`SELECT c.id,category,body,layer,slot,weight,locked,source,version,(SELECT due FROM deadlines WHERE id=c.id) AS due,e.reason,e.evidence
    FROM cards c LEFT JOIN endings e ON c.id=e.id WHERE c.k=? AND (?='' OR category=?)
    AND (?='all' OR (e.id IS NOT NULL)=(?='closed'))
    AND instr(lower(body||' '||coalesce(e.reason,'')),lower(?)) ORDER BY c.id DESC LIMIT 21 OFFSET ?`)
@@ -206,7 +207,15 @@ function cards(db,sql,transaction,state,prefs){
    return false
   }
  }
- return {overview,reset,resolve,put:(k,item)=>transaction(()=>put(k,item,true)),browse,claim,finish,recall,cursor,
+ function deadline(k,id,version,due){
+  if(typeof due!=='string'||due&&(!/^\d{4}-\d{2}-\d{2}$/.test(due)||!Number.isFinite(Date.parse(due))||new Date(due).toISOString().slice(0,10)!==due))throw Error('date')
+  transaction(()=>{
+   if(!sql("UPDATE cards SET version=? WHERE k=? AND id=? AND version=? AND category IN ('剧情伏笔','承诺约定') AND id NOT IN (SELECT id FROM endings)").run(randomUUID(),k,id,version).changes)throw Error('conflict')
+   if(due)sql('INSERT OR REPLACE INTO deadlines VALUES(?,?)').run(id,due)
+   else sql('DELETE FROM deadlines WHERE id=?').run(id)
+  })
+ }
+ return {deadline,upcoming:k=>sql("SELECT c.id,c.body,d.due FROM deadlines d JOIN active_cards c ON c.id=d.id WHERE c.k=? AND c.category IN ('剧情伏笔','承诺约定') ORDER BY due").all(k),overview,reset,resolve,put:(k,item)=>transaction(()=>put(k,item,true)),browse,claim,finish,recall,cursor,
   counts:(k,status='all')=>sql("SELECT category,count(*) AS n FROM cards c LEFT JOIN endings e ON c.id=e.id WHERE c.k=? AND (?='all' OR (e.id IS NOT NULL)=(?='closed')) GROUP BY category").all(k,status,status),
   cancel:k=>sql('UPDATE batches SET token=NULL,until=0,fail=0 WHERE k=?').run(k)}
 }
@@ -342,7 +351,14 @@ function open(file){
   if(cfg.recall===false)return {hits:[]}
   return {...memory.recall(k,query),bbs:!!cfg.bbs,bbsInject:!!cfg.bbsInject,bbsActor:cfg.bbsActor||'',hits:cfg.keywords===false?[]:search(k,query)}
  }
- return {memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes:(k,offset=0)=>sql('SELECT stamp,anchor,field,prior,value FROM bbs_log WHERE k=? ORDER BY id DESC LIMIT 21 OFFSET ?').all(k,offset),backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
+ function changes(k,offset=0,filter='全部'){
+  return sql(`SELECT stamp,anchor,field,prior,value FROM bbs_log WHERE k=? AND (?='全部' OR ?=CASE
+   WHEN field LIKE '物品 · %' THEN '物品流转' WHEN field LIKE '计划 · %' THEN '计划'
+   WHEN field LIKE '人物 · % · 状态' OR field LIKE '人物 · % · 位置' OR field LIKE '主角 · %' THEN '人物状态'
+   WHEN field LIKE '人物 · %' THEN '关系变化' ELSE '时间地点' END)
+   ORDER BY id DESC LIMIT 21 OFFSET ?`).all(k,filter,filter,offset)
+ }
+ return {memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
 }
 exports.open=open
 let store,timer,busy=false,idleAfter=0
@@ -367,7 +383,11 @@ exports.init=async router=>{
     if(!cfg.bbs||cfg.record===false||req.body.actor!==cfg.bbsActor||!!req.body.all!==!!cfg.bbsAll)return res.sendStatus(409)
     try{return res.json({stamp:store.variables(k,req.body.values)})}catch(e){if(e.message==='invalid variables')return res.sendStatus(400);throw e}
    }
-   if(action==='bbsHistory')return res.json({changes:store.changes(k,offset)})
+   if(action==='deadline'){
+    try{m.deadline(k,req.body.id,req.body.version,req.body.due);return res.json({upcoming:m.upcoming(k)})}
+    catch(e){return res.sendStatus(e.message==='conflict'?409:400)}
+   }
+   if(action==='bbsHistory')return res.json({changes:store.changes(k,offset,req.body.filter)})
    if(action==='bbsConfig')return res.json({bbs:!!cfg.bbs,bbsAll:!!cfg.bbsAll,record:cfg.record,bbsActor:cfg.bbsActor||''})
    if(action==='idle'){
     idleAfter=Date.now()+3000
@@ -436,7 +456,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),options,lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),options,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))
