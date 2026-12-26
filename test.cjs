@@ -196,3 +196,53 @@ test('三级摘要只覆盖完整批次，回退撤销上层，连续失败暂�
  assert.deepEqual(m.overview(k).map(x=>x.n),[24,4])
  assert.deepEqual(m.recall(k,'').ranges,[[0,240]])
 })
+
+test('柏宝书只读映射、角色边界、缺页与断开降级',async()=>{
+ let prompt=''
+ const c={characters:[{avatar:'a',name:'林夏'}],characterId:0,chatId:'story',chat:[{mes:'你好'}],
+  eventSource:{on(){}},eventTypes:{},getRequestHeaders:()=>({}),setExtensionPrompt:(_,s)=>prompt=s,getTokenCountAsync:async()=>100}
+ const snap={apiVersion:1,chat:{id:'story',length:1},coverage:{complete:true},vars:{
+  engine_meta:{version:'2.0',system_name:'Baibaoshu_Memory_Engine_Vars',current_location:'学校'},
+  protagonist:{inventory:[{item_name:'铜钥匙',count:1}]},
+  characters:{a:{name:'林夏',affection_system:{affection_score:0},cognitive_boundary:{unknown_secrets:['隐藏身份']},
+   pending_plans:[{plan_id:'p',content:'明天还书'}]},b:{name:'其他',current_state:'秘密内容'}}}}
+ const original=JSON.stringify(snap)
+ const result={rev:'v',n:1,bbs:true,bbsInject:true,hits:[{text:'隐藏 身份'},{text:'正常记忆'}]}
+ const env={SillyTavern:{getContext:()=>c},STBaiBaiBook:{getSnapshot:()=>snap},TextEncoder,AbortSignal,console,
+  fetch:async()=>({ok:true,json:async()=>result})}
+ require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
+ const run=()=>env.stMemoryRecall([],8192)
+ await run()
+ assert.match(prompt,/林夏 · 好感：0/)
+ assert.match(prompt,/明天还书/)
+ assert.match(prompt,/铜钥匙/)
+ assert.doesNotMatch(prompt,/隐藏|秘密内容/)
+ assert.equal(JSON.stringify(snap),original)
+ result.bbsActor='未知'
+ await run()
+ assert.doesNotMatch(prompt,/好感/)
+ snap.coverage.complete=false
+ await run()
+ assert.doesNotMatch(prompt,/学校/)
+ snap.chat.id='other'
+ snap.coverage.complete=true
+ await run()
+ assert.doesNotMatch(prompt,/学校/)
+ delete env.STBaiBaiBook
+ await run()
+ assert.match(prompt,/正常记忆/)
+})
+test('变量增量去重、移除、隔离、分页和输入校验',t=>{
+ const db=plugin.open(':memory:')
+ t.after(()=>db.close())
+ const values={'时间':'周五','物品 · 铜钥匙':'1'}
+ db.variables('a',values)
+ db.variables('a',values)
+ assert.equal(db.changes('a').length,2)
+ db.variables('a',{'时间':'周五'})
+ assert.equal(db.changes('a')[0].value,null)
+ assert.equal(db.changes('b').length,0)
+ assert.throws(()=>db.variables('a',{unknown_secrets:'不可写'}))
+ for(let i=0;i<25;i++)db.variables('a',{'时间':String(i)})
+ assert.equal(db.changes('a',20).length,8)
+})

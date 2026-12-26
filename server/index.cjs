@@ -8,7 +8,7 @@ const terms=text=>[...new Set((text.toLowerCase().match(/[\p{Script=Han}]+|[a-z0
  .flatMap(w=>/^[a-z0-9]/.test(w)?[w]:Array.from(w.slice(1),(_,i)=>w.slice(i,i+2))))].slice(0,512)
 
 const categories=['人物档案','感情记忆','人物关系','重要事件','承诺约定','秘密记忆','剧情伏笔','物品记忆','偏好习惯','身体状态','场景记忆','特殊记忆']
-const defaults={mode:'local',interval:5,output:2000,budget:1500,trim:true,keep:20,weighted:true,keywords:true,
+const defaults={bbs:false,bbsInject:false,bbsActor:'',mode:'local',interval:5,output:2000,budget:1500,trim:true,keep:20,weighted:true,keywords:true,
  prompt:'用第三人称提取有长期价值的事实、转折、条件、否定和未完成事项。明确人物，不推测，不把梦境、传闻、单方感情当成事实。忽略寒暄和重复。秘密只标为秘密记忆，不写入摘要。'}
 function cards(db,sql,transaction,state,prefs){
  db.exec(`CREATE TABLE IF NOT EXISTS cards(
@@ -214,6 +214,9 @@ function cards(db,sql,transaction,state,prefs){
 function open(file){
  const db=new DatabaseSync(file)
  db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS bbs_current(k TEXT,field TEXT,value TEXT,PRIMARY KEY(k,field));
+ CREATE TABLE IF NOT EXISTS bbs_log(id INTEGER PRIMARY KEY,k TEXT,stamp INTEGER,anchor TEXT,field TEXT,prior TEXT,value TEXT);
+ CREATE INDEX IF NOT EXISTS bbs_recent ON bbs_log(k,id);
  CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,json TEXT);
  CREATE TABLE IF NOT EXISTS chats(k TEXT PRIMARY KEY, rev TEXT,n INTEGER);
  CREATE TABLE IF NOT EXISTS lines(k TEXT,i INTEGER,raw TEXT,note TEXT,tries INTEGER DEFAULT 0,PRIMARY KEY(k,i));
@@ -263,6 +266,24 @@ function open(file){
   return [...scores].sort((a,b)=>b[1]-a[1]||b[0]-a[0]).slice(0,8).map(([i])=>read.get(k,i)).filter(Boolean)
  }
  const prefs=k=>JSON.parse(sql('SELECT json FROM prefs WHERE k=?').get(k)?.json||'{}')
+ function variables(k,values){
+  if(!values||Array.isArray(values)||typeof values!=='object'||!Object.keys(values).length||Object.keys(values).length>300||
+     Object.entries(values).some(([field,value])=>!/^(时间|地点|主角|人物|物品|计划)( · .+)?$/u.test(field)||
+      field.length>200||typeof value!=='string'||value.length>600))throw Error('invalid variables')
+  transaction(()=>{
+   const before=new Map(sql('SELECT field,value FROM bbs_current WHERE k=?').all(k).map(x=>[x.field,x.value]))
+   const stamp=Date.now()
+   const write=sql('INSERT OR REPLACE INTO bbs_current VALUES(?,?,?)')
+   const log=sql('INSERT INTO bbs_log(k,stamp,anchor,field,prior,value) VALUES(?,?,?,?,?,?)')
+   for(const field of new Set([...before.keys(),...Object.keys(values)])){
+    const value=values[field]??null,prior=before.get(field)??null
+    if(prior===value)continue
+    if(value===null)sql('DELETE FROM bbs_current WHERE k=? AND field=?').run(k,field)
+    else write.run(k,field,value)
+    log.run(k,stamp,values['时间']||'',field,prior,value)
+   }
+  })
+ }
  function save(k,value){
   sql('INSERT OR REPLACE INTO prefs VALUES(?,?)').run(k,JSON.stringify(value))
  }
@@ -316,9 +337,9 @@ function open(file){
  function recall(k,query){
   const cfg=prefs(k)
   if(cfg.recall===false)return {hits:[]}
-  return {...memory.recall(k,query),hits:cfg.keywords===false?[]:search(k,query)}
+  return {...memory.recall(k,query),bbs:!!cfg.bbs,bbsInject:!!cfg.bbsInject,bbsActor:cfg.bbsActor||'',hits:cfg.keywords===false?[]:search(k,query)}
  }
- return {memory,recall,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
+ return {memory,recall,variables,changes:(k,offset=0)=>sql('SELECT stamp,anchor,field,prior,value FROM bbs_log WHERE k=? ORDER BY id DESC LIMIT 21 OFFSET ?').all(k,offset),backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
 }
 exports.open=open
 let store,timer,busy=false,idleAfter=0
@@ -339,6 +360,13 @@ exports.init=async router=>{
    if(!Number.isSafeInteger(offset)||offset<0)return res.sendStatus(400)
    const admin=!!req.user.profile.admin
    const m=store.memory
+   if(action==='bbs'){
+    if(!cfg.bbs||cfg.record===false||req.body.actor!==cfg.bbsActor)return res.sendStatus(409)
+    try{store.variables(k,req.body.values)}catch(e){if(e.message==='invalid variables')return res.sendStatus(400);throw e}
+    return res.json({ok:true})
+   }
+   if(action==='bbsHistory')return res.json({changes:store.changes(k,offset)})
+   if(action==='bbsConfig')return res.json({bbs:!!cfg.bbs,record:cfg.record,bbsActor:cfg.bbsActor||''})
    if(action==='idle'){
     idleAfter=Date.now()+3000
     return res.json({ok:true})
@@ -384,7 +412,9 @@ exports.init=async router=>{
     if(typeof trim!=='boolean'||!range(keep,4,200)||!['local','api','st'].includes(mode)||!range(interval,1,20)||!range(output,256,4000)||!range(budget,128,3200)||
      typeof prompt!=='string'||prompt.length>3000||typeof keywords!=='boolean'||typeof weighted!=='boolean'||
      mode==='api'&&(!admin||!cfg.url||!cfg.model)||auto&&mode==='local')return res.sendStatus(400)
-    store.save(k,{...cfg,record,recall,auto,mode,interval,output,budget,trim,keep,prompt,keywords,weighted})
+    const {bbs=cfg.bbs??false,bbsInject=cfg.bbsInject??false,bbsActor=cfg.bbsActor??''}=req.body
+    if(typeof bbs!=='boolean'||typeof bbsInject!=='boolean'||typeof bbsActor!=='string'||bbsActor.length>80)return res.sendStatus(400)
+    store.save(k,{...cfg,bbs,bbsInject,bbsActor,record,recall,auto,mode,interval,output,budget,trim,keep,prompt,keywords,weighted})
     m.cancel(k)
    }else if(action==='edit'){
     if(!Number.isSafeInteger(i)||typeof text!=='string'||!text.trim()||text.length>600)return res.sendStatus(400)
