@@ -284,3 +284,43 @@ test('剧情日期、缺页提示、变化分类和闭合取消提醒',t=>{
  m.resolve('x',id,m.browse('x')[0].version,'完成')
  assert.equal(m.upcoming('x').length,0)
 })
+
+test('重复合并可恢复，锁定与版本冲突受保护，动态变化只提示',t=>{
+ const db=plugin.open(':memory:'),m=db.memory
+ t.after(()=>db.close())
+ const item={category:'人物档案',body:'爱喝茶',weight:3}
+ m.put('x',item)
+ m.put('x',{...item,locked:true})
+ for(const body of ['正常','受伤'])m.put('x',{...item,body,layer:'动态',slot:'健康'})
+ const pairs=m.review('x')
+ assert.equal(pairs.length,2)
+ const dup=pairs.find(x=>x.kind==='重复')
+ assert.equal(dup.canMerge,1)
+ assert.throws(()=>m.merge('x',pairs.find(x=>x.kind==='疑似冲突')))
+ assert.throws(()=>m.merge('x',{...dup,id:dup.other,version:dup.otherVersion,other:dup.id,otherVersion:dup.version}))
+ assert.throws(()=>m.merge('y',dup))
+ m.merge('x',dup)
+ assert.throws(()=>m.merge('x',dup))
+ assert.equal(m.review('x').length,1)
+ const archived=m.browse('x','','',0,'closed')[0]
+ m.resolve('x',archived.id,archived.version,null)
+ assert.equal(m.review('x').length,2)
+})
+test('定向补提限定来源并保留原进度、动态状态和旧卡',t=>{
+ const db=plugin.open(':memory:'),m=db.memory
+ t.after(()=>db.close())
+ db.save('x',{mode:'st',interval:1,auto:true,prompt:'保留日期'})
+ db.sync('x',{rev:'',start:0,rows:['甲','乙','丙']})
+ const state={category:'身体状态',weight:4,layer:'动态',slot:'健康',source:1,body:'已恢复'}
+ assert.ok(m.finish('x',m.claim('x').token,JSON.stringify([state])))
+ assert.equal(m.claim('x',true,[0,21]),null)
+ const job=m.claim('x',true,[0,1])
+ assert.match(job.prompt,/保留日期/)
+ assert.deepEqual(job.rows,[{i:0,raw:'甲'}])
+ assert.equal(m.finish('x',job.token,JSON.stringify([state])),false)
+ assert.equal(m.cursor('x').fail,0)
+ assert.ok(m.finish('x',m.claim('x',true,[0,1]).token,JSON.stringify([{...state,body:'曾受伤',source:0}])))
+ assert.equal(m.cursor('x').pos,2)
+ assert.equal(m.browse('x').length,2)
+ assert.equal(m.recall('x','').cards.find(x=>x.layer==='动态').body,'已恢复')
+})

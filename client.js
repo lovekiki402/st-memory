@@ -210,11 +210,11 @@ function normalizeBatch(text){
   return JSON.stringify(rows)
  }catch{return text}
 }
-async function follow(chat,force=false){
+async function follow(chat,force=false,range){
  if(extracting||scope(context())!==chat)return false
  extracting=true
  try{
-  const {batch}=await memoryAction(chat,'claim',{force})
+  const {batch}=await memoryAction(chat,'claim',{force,range})
   if(!batch)return false
   let text=''
   try{
@@ -329,9 +329,29 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.7.2</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.8.0</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
+ <button data-center hidden>记忆管理中心</button>
+ <section data-work hidden>
+ <button data-back>‹ 返回长期记忆</button>
+ <details><summary>自定义摘要提示词</summary>
+ <p>影响后续提取，来源校验与分类格式仍由插件控制。</p>
+ <textarea data-instructions rows="6" maxlength="3000"></textarea>
+ <button data-default>填入默认值</button> <button data-apply>保存提示词</button>
+ </details>
+ <details><summary>冲突与重复检查</summary>
+ <p>相同状态名下内容变化可能是剧情发展。仅合并内容相同的普通长期或固定记录，原条目可从存档重开。</p>
+ <button data-scan>扫描当前聊天</button><div data-pairs></div>
+ </details>
+ <details><summary>按楼层重新提取</summary>
+ <p>从第 1 楼计，含首尾，最多 20 楼。使用已记录原文，每条最多 1800 字符。调用已保存的模型，可能收费。只补充历史记忆，保留原卡片与摘要进度。</p>
+ <label>起始楼<input type="number" min="1" data-from></label>
+ <label>结束楼<input type="number" min="1" data-to></label>
+ <button data-redo>重新提取所选楼层</button>
+ </details>
+ <p data-feedback role="status"></p>
+ </section>
  <details data-story><summary>故事时间线 · <span data-due-count>伏笔提醒</span></summary>
  <div data-due></div>
  <p>按同步顺序倒排。日期来自剧情，缺少剧情日期时显示记录时间。伏笔可在记忆列表中指定到期日。</p>
@@ -410,6 +430,10 @@ function mount(){
  const style=document.createElement('style')
  style.textContent=`
  #stm-dialog{box-sizing:border-box;color-scheme:light!important;width:min(94vw,520px);max-width:96vw;max-height:89dvh;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;padding:18px;margin:auto;background:#faf5eb!important;color:#35291f!important;border:1px solid #dbceb8;border-radius:22px;box-shadow:0 18px 64px #261b1440;font:16px/1.55 system-ui,sans-serif;text-align:left}
+ #stm-dialog #stm-panel.center> :not([data-work]):not([data-library]){display:none!important}
+ #stm-dialog [data-center]{width:100%;background:#295c4a!important;color:white!important}
+ #stm-dialog [data-pairs] article{padding:12px 0;border-bottom:1px solid #dac8b4}
+ #stm-dialog [data-work] textarea{width:100%;min-height:130px}
  #stm-dialog::backdrop{background:#32261766}
  #stm-dialog *{box-sizing:border-box;text-shadow:none!important;color:#35291f!important;letter-spacing:normal}
  #stm-history{margin-bottom:14px;font-size:14px}
@@ -475,7 +499,7 @@ function mount(){
   dialog.showModal()
   load()
  }
- dialog.onclose=()=>{sequence++}
+ dialog.onclose=()=>{sequence++;leaveCenter()}
  const el=s=>root.querySelector(s),field=n=>el('[name="'+n+'"]'),status=el('[role=status]')
  bookState=(message,stamp)=>{
   el('[data-sync]').textContent=message
@@ -738,6 +762,102 @@ function mount(){
    if(data.items.length>20)button(results,'下一页',()=>{cardPage+=20;browseCards()})
   }catch(e){if(seq===cardSeq)message.textContent=e.message}
  }
+ const feedbackCenter=el('[data-feedback]'),pairs=el('[data-pairs]')
+ let scanId=0
+ function leaveCenter(){
+  scanId++
+  root.classList.remove('center')
+  el('[data-work]').hidden=true
+  pairs.replaceChildren()
+  feedbackCenter.textContent=''
+  dialog.scrollTop=0
+ }
+ el('[data-back]').onclick=leaveCenter
+ el('[data-center]').onclick=()=>{
+  if(!snapshot?.defaultPrompt||loaded!==scope(context()))return
+  root.classList.add('center')
+  el('[data-work]').hidden=false
+  el('[data-instructions]').value=field('prompt').value
+  el('[data-from]').value=el('[data-to]').value=snapshot.n||1
+  library.open=true
+  el('[data-categories]').open=true
+  dialog.scrollTop=0
+ }
+ el('[data-default]').onclick=()=>{el('[data-instructions]').value=snapshot.defaultPrompt}
+ el('[data-apply]').onclick=async()=>{
+  const prompt=el('[data-instructions]').value.trim(),chat=loaded
+  if(!prompt||!chat||chat!==scope(context()))return
+  try{
+   await memoryAction(chat,'prompt',{prompt})
+   if(chat!==loaded)return
+   field('prompt').value=prompt
+   feedbackCenter.textContent='提示词已保存'
+  }catch(e){feedbackCenter.textContent=e.message}
+ }
+ async function scan(offset=0){
+  const ticket=++scanId,chat=loaded
+  if(!chat||chat!==scope(context()))return
+  pairs.textContent='检查中…'
+  try{
+   const data=await memoryAction(chat,'review',{offset})
+   if(ticket!==scanId||loaded!==chat)return
+   pairs.textContent=data.pairs.length?'':'本页未发现重复或状态冲突'
+   for(const pair of data.pairs.slice(0,20)){
+    const row=document.createElement('article')
+    row.textContent=pair.kind+' · '+(pair.slot||pair.category)
+    for(const [id,source,body] of [[pair.id,pair.source,pair.body],[pair.other,pair.otherSource,pair.otherBody]]){
+     const p=document.createElement('p')
+     p.textContent='#'+id+(source==null?' 手动':' 第 '+(source+1)+' 楼')+' · '+body
+     row.append(p)
+    }
+    button(row,'查看并编辑',()=>{
+     field('phase').value='active'
+     field('filter').value=pair.category
+     field('find').value=pair.body.slice(0,100)
+     el('[data-find]').click()
+     library.scrollIntoView()
+    })
+    if(pair.canMerge)button(row,'合并至 #'+pair.other,async()=>{
+     if(ticket!==scanId||scope(context())!==chat||!confirm('保留 #'+pair.other+'，把重复记录 #'+pair.id+' 移入存档？'))return
+     try{
+      const {id,version,other,otherVersion}=pair
+      await memoryAction(chat,'merge',{id,version,other,otherVersion})
+      if(ticket!==scanId||scope(context())!==chat)return
+      invalidate()
+      scan()
+      browseCards()
+     }catch(e){feedbackCenter.textContent=e.message}
+    })
+    pairs.append(row)
+   }
+   if(offset)button(pairs,'上一页',()=>scan(offset-20))
+   if(data.pairs.length>20)button(pairs,'下一页',()=>scan(offset+20))
+  }catch(e){if(ticket===scanId)pairs.textContent=e.message}
+ }
+ el('[data-scan]').onclick=()=>scan()
+ el('[data-redo]').onclick=async event=>{
+  const chat=loaded,first=el('[data-from]').valueAsNumber,last=el('[data-to]').valueAsNumber
+  if(!chat||chat!==scope(context()))return
+  if(!Number.isInteger(first)||!Number.isInteger(last)||first<1||last<first||last-first>=20||last>snapshot.n){
+   feedbackCenter.textContent='请在已记录的 1–'+snapshot.n+' 楼内选择连续 1–20 楼'
+   return
+  }
+  const mode=snapshot.options.mode,range=[first-1,last],trigger=event.currentTarget
+  if(!['st','api'].includes(mode)){feedbackCenter.textContent='请先配置并保存提取模型';return}
+  if(!confirm('调用模型补提第 '+first+'–'+last+' 楼？可能产生费用。'))return
+  trigger.disabled=true
+  feedbackCenter.textContent='正在重新提取…'
+  try{
+   if(mode==='st'){
+    if(!await follow(chat,true,range))throw Error('提取任务忙或所选原文不可用')
+   }else await memoryAction(chat,'run',{range})
+   if(chat!==loaded)return
+   invalidate()
+   feedbackCenter.textContent='提取完成，已跳过同一来源的重复记录'
+   await browseCards()
+  }catch(e){if(chat===loaded)feedbackCenter.textContent=e.message}
+  finally{trigger.disabled=false}
+ }
  library.ontoggle=()=>{if(library.open)browseCards()}
  field('phase').onchange=field('filter').onchange=el('[data-find]').onclick=()=>{cardPage=0;el('[data-matches]').open=true;browseCards()}
  el('[data-add]').onclick=()=>{el('[data-matches]').open=true;results.prepend(editor())}
@@ -850,7 +970,7 @@ function mount(){
     bookState(!o.bbs?'只读同步未开启':o.record===false?'请开启自动记录原文':'等待同步',data.lastSync)
     bookNotify(readBook(context(),o.bbsActor,true),o.bbsActor)
     scheduleBook({bbs:o.bbs,bbsAll:o.bbsAll,bbsActor:o.bbsActor,record:o.record})
-   }else el('[data-book-status]').textContent='请更新后端至 0.7.2'
+   }else el('[data-book-status]').textContent='请更新后端至 0.8.0'
 
    el('[data-perf]').hidden=!Number.isInteger(o.keep)
    const total=context().chat?.length||0
@@ -865,6 +985,7 @@ function mount(){
    for(const n of ['url','model'])field(n).value=o[n]||''
    field('key').value=''
    field('key').placeholder=data.hasKey?'密钥已保存，留空保留（换地址需重填）':'API Key'
+   el('[data-center]').hidden=!data.defaultPrompt
    library.hidden=!data.categories
    field('phase').hidden=!data.archive
    if(!Number.isInteger(o.keep))el('[data-backlog]').textContent=''
@@ -974,6 +1095,7 @@ function mount(){
  }
 
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
+  leaveCenter();el('[data-center]').hidden=true;el('[data-instructions]').value=''
   snapshot=null;logSeq++;el('[data-kind]').value='全部'
   bookNotify({status:''},'')
   bookState('',0)
