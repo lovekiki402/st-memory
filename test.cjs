@@ -246,3 +246,21 @@ test('变量增量去重、移除、隔离、分页和输入校验',t=>{
  for(let i=0;i<25;i++)db.variables('a',{'时间':String(i)})
  assert.equal(db.changes('a',20).length,8)
 })
+
+test('多人快照区分同名人物，新增角色和文字好感不串入单人上下文',()=>{
+ const c={characters:[{avatar:'a',name:'Npc'}],characterId:0,chatId:'x',chat:[],eventSource:{on(){}},eventTypes:{}}
+ const characters={a:{name:'林',affection_system:{affection_score:'0'}},template_character:{name:'模板'}}
+ const snap={apiVersion:1,chat:{id:'x',length:0},coverage:{complete:true},vars:{characters,
+  engine_meta:{version:'2.0',system_name:'Baibaoshu_Memory_Engine_Vars'}}}
+ const env={SillyTavern:{getContext:()=>c},STBaiBaiBook:{getSnapshot:()=>snap}}
+ require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
+ assert.equal(env.readBook(c,'林',true).people.length,1)
+ characters.b={name:'林',affection_system:{inner_favor:'友好'}}
+ const all=env.readBook(c,'a',true)
+ assert.equal(all.people.length,2)
+ assert.equal(all.people[0].score,0)
+ assert.equal(all.people[1].score,undefined)
+ assert.equal(all.values['人物 · 林 (b) · 好感'],'友好')
+ assert.equal(Object.keys(env.readBook(c,'林').values).length,0)
+ assert.deepEqual(Object.keys(env.readBook(c,'a').values),['人物 · 林 (a) · 好感'])
+})

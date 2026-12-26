@@ -8,7 +8,7 @@ const terms=text=>[...new Set((text.toLowerCase().match(/[\p{Script=Han}]+|[a-z0
  .flatMap(w=>/^[a-z0-9]/.test(w)?[w]:Array.from(w.slice(1),(_,i)=>w.slice(i,i+2))))].slice(0,512)
 
 const categories=['人物档案','感情记忆','人物关系','重要事件','承诺约定','秘密记忆','剧情伏笔','物品记忆','偏好习惯','身体状态','场景记忆','特殊记忆']
-const defaults={bbs:false,bbsInject:false,bbsActor:'',mode:'local',interval:5,output:2000,budget:1500,trim:true,keep:20,weighted:true,keywords:true,
+const defaults={bbs:false,bbsAll:false,bbsInject:false,bbsActor:'',mode:'local',interval:5,output:2000,budget:1500,trim:true,keep:20,weighted:true,keywords:true,
  prompt:'用第三人称提取有长期价值的事实、转折、条件、否定和未完成事项。明确人物，不推测，不把梦境、传闻、单方感情当成事实。忽略寒暄和重复。秘密只标为秘密记忆，不写入摘要。'}
 function cards(db,sql,transaction,state,prefs){
  db.exec(`CREATE TABLE IF NOT EXISTS cards(
@@ -214,6 +214,7 @@ function cards(db,sql,transaction,state,prefs){
 function open(file){
  const db=new DatabaseSync(file)
  db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS bbs_sync(k TEXT PRIMARY KEY,stamp INTEGER);
  CREATE TABLE IF NOT EXISTS bbs_current(k TEXT,field TEXT,value TEXT,PRIMARY KEY(k,field));
  CREATE TABLE IF NOT EXISTS bbs_log(id INTEGER PRIMARY KEY,k TEXT,stamp INTEGER,anchor TEXT,field TEXT,prior TEXT,value TEXT);
  CREATE INDEX IF NOT EXISTS bbs_recent ON bbs_log(k,id);
@@ -270,7 +271,7 @@ function open(file){
   if(!values||Array.isArray(values)||typeof values!=='object'||!Object.keys(values).length||Object.keys(values).length>300||
      Object.entries(values).some(([field,value])=>!/^(时间|地点|主角|人物|物品|计划)( · .+)?$/u.test(field)||
       field.length>200||typeof value!=='string'||value.length>600))throw Error('invalid variables')
-  transaction(()=>{
+  return transaction(()=>{
    const before=new Map(sql('SELECT field,value FROM bbs_current WHERE k=?').all(k).map(x=>[x.field,x.value]))
    const stamp=Date.now()
    const write=sql('INSERT OR REPLACE INTO bbs_current VALUES(?,?,?)')
@@ -282,6 +283,8 @@ function open(file){
     else write.run(k,field,value)
     log.run(k,stamp,values['时间']||'',field,prior,value)
    }
+   sql('INSERT OR REPLACE INTO bbs_sync VALUES(?,?)').run(k,stamp)
+   return stamp
   })
  }
  function save(k,value){
@@ -339,7 +342,7 @@ function open(file){
   if(cfg.recall===false)return {hits:[]}
   return {...memory.recall(k,query),bbs:!!cfg.bbs,bbsInject:!!cfg.bbsInject,bbsActor:cfg.bbsActor||'',hits:cfg.keywords===false?[]:search(k,query)}
  }
- return {memory,recall,variables,changes:(k,offset=0)=>sql('SELECT stamp,anchor,field,prior,value FROM bbs_log WHERE k=? ORDER BY id DESC LIMIT 21 OFFSET ?').all(k,offset),backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
+ return {memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes:(k,offset=0)=>sql('SELECT stamp,anchor,field,prior,value FROM bbs_log WHERE k=? ORDER BY id DESC LIMIT 21 OFFSET ?').all(k,offset),backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
 }
 exports.open=open
 let store,timer,busy=false,idleAfter=0
@@ -361,12 +364,11 @@ exports.init=async router=>{
    const admin=!!req.user.profile.admin
    const m=store.memory
    if(action==='bbs'){
-    if(!cfg.bbs||cfg.record===false||req.body.actor!==cfg.bbsActor)return res.sendStatus(409)
-    try{store.variables(k,req.body.values)}catch(e){if(e.message==='invalid variables')return res.sendStatus(400);throw e}
-    return res.json({ok:true})
+    if(!cfg.bbs||cfg.record===false||req.body.actor!==cfg.bbsActor||!!req.body.all!==!!cfg.bbsAll)return res.sendStatus(409)
+    try{return res.json({stamp:store.variables(k,req.body.values)})}catch(e){if(e.message==='invalid variables')return res.sendStatus(400);throw e}
    }
    if(action==='bbsHistory')return res.json({changes:store.changes(k,offset)})
-   if(action==='bbsConfig')return res.json({bbs:!!cfg.bbs,record:cfg.record,bbsActor:cfg.bbsActor||''})
+   if(action==='bbsConfig')return res.json({bbs:!!cfg.bbs,bbsAll:!!cfg.bbsAll,record:cfg.record,bbsActor:cfg.bbsActor||''})
    if(action==='idle'){
     idleAfter=Date.now()+3000
     return res.json({ok:true})
@@ -412,9 +414,9 @@ exports.init=async router=>{
     if(typeof trim!=='boolean'||!range(keep,4,200)||!['local','api','st'].includes(mode)||!range(interval,1,20)||!range(output,256,4000)||!range(budget,128,3200)||
      typeof prompt!=='string'||prompt.length>3000||typeof keywords!=='boolean'||typeof weighted!=='boolean'||
      mode==='api'&&(!admin||!cfg.url||!cfg.model)||auto&&mode==='local')return res.sendStatus(400)
-    const {bbs=cfg.bbs??false,bbsInject=cfg.bbsInject??false,bbsActor=cfg.bbsActor??''}=req.body
-    if(typeof bbs!=='boolean'||typeof bbsInject!=='boolean'||typeof bbsActor!=='string'||bbsActor.length>80)return res.sendStatus(400)
-    store.save(k,{...cfg,bbs,bbsInject,bbsActor,record,recall,auto,mode,interval,output,budget,trim,keep,prompt,keywords,weighted})
+    const {bbs=cfg.bbs??false,bbsAll=cfg.bbsAll??false,bbsInject=cfg.bbsInject??false,bbsActor=cfg.bbsActor??''}=req.body
+    if(typeof bbs!=='boolean'||typeof bbsAll!=='boolean'||typeof bbsInject!=='boolean'||typeof bbsActor!=='string'||bbsActor.length>80)return res.sendStatus(400)
+    store.save(k,{...cfg,bbs,bbsAll,bbsInject,bbsActor,record,recall,auto,mode,interval,output,budget,trim,keep,prompt,keywords,weighted})
     m.cancel(k)
    }else if(action==='edit'){
     if(!Number.isSafeInteger(i)||typeof text!=='string'||!text.trim()||text.length>600)return res.sendStatus(400)
@@ -434,7 +436,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),options,categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),options,lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))

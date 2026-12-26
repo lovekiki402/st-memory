@@ -69,29 +69,32 @@ async function memoryAction(chat,action,extra={}){
  if(!r.ok)throw Error(r.status===409?'记录已变化，请刷新':r.status===422?'提取结果无效，未推进进度':'记忆服务 HTTP '+r.status)
  return r.json()
 }
-function readBook(c,actor=''){
+function readBook(c,actor='',all=false,snapshot){
  try{
   const api=globalThis.STBaiBaiBook
   if(!api?.getSnapshot)return {status:'未连接柏宝书'}
-  const s=api.getSnapshot(),v=s.vars
+  const s=snapshot||api.getSnapshot(),v=s.vars
   if(s.apiVersion!==1||v?.engine_meta?.system_name!=='Baibaoshu_Memory_Engine_Vars'||String(v.engine_meta.version)!=='2.0')
    return {status:'未识别 API v1 或变量模板 2.0'}
   if(s.chat?.id!==c.chatId||s.chat.groupId!=null||s.chat.length!==c.chat.length)
    return {status:'聊天尚未对齐，暂停同步'}
   const name=actor||c.characters[c.characterId]?.name||s.chat.characterName
   const actors=Object.entries(v.characters||{}).filter(([id,x])=>id!=='template_character'&&x&&typeof x==='object')
-  const matched=actors.filter(([id,x])=>name&&(x.name===name||id===name))
+  const exact=actor&&actors.find(([id])=>id===actor)
+  const matched=exact?[exact]:actors.filter(([id,x])=>name&&(x.name===name||id===name))
+  const counts=new Map()
+  for(const [id,x] of actors)counts.set(x.name||id,(counts.get(x.name||id)||0)+1)
   const role=matched.length===1?matched[0][1]:null
   const blocked=new Set()
   const normalize=x=>x.replace(/\s+/g,'').toLowerCase()
   const known=new Set((role?.cognitive_boundary?.known_facts||[]).filter(x=>typeof x==='string').map(normalize))
   for(const [,x] of actors){
    const b=x.cognitive_boundary
-   if(!role||x===role)for(const secret of b?.unknown_secrets||[]){
+   if(all||!role||x===role)for(const secret of b?.unknown_secrets||[]){
     if(typeof secret==='string'&&secret.trim())blocked.add(normalize(secret))
    }
    for(const secret of b?.held_secrets||[]){
-    if(typeof secret==='string'&&secret.trim()&&!known.has(normalize(secret)))blocked.add(normalize(secret))
+    if(typeof secret==='string'&&secret.trim()&&(all||!known.has(normalize(secret))))blocked.add(normalize(secret))
    }
   }
   const safe=text=>{
@@ -99,9 +102,13 @@ function readBook(c,actor=''){
    return ![...blocked].some(x=>normalized.includes(x))
   }
   const values=Object.create(null)
+  let currentGroup
   function add(key,...parts){
    const value=parts.filter(x=>typeof x==='number'||typeof x==='string'&&x.trim()).join(' · ')
-   if(value&&safe(key+value))values[key]=value
+   if(value&&safe(key+value)){
+    values[key]=value
+    currentGroup?.fields.push([key,value])
+   }
   }
   const meta=v.engine_meta,p=v.protagonist||{},state=p.Status
   add('时间',meta.current_anchor_time)
@@ -111,43 +118,62 @@ function readBook(c,actor=''){
   for(const item of p.inventory||[]){
    if(item?.item_name)add('物品 · '+item.item_name,item.count,item.position)
   }
-  if(role){
-   const prefix='人物 · '+name+' · ',a=role.affection_system
-   add(prefix+'位置',role.current_location)
-   add(prefix+'状态',role.current_state)
+  const people=[],publicValues={...values}
+  for(const [id,person] of actors){
+   const display=person.name||id
+   const name=counts.get(display)>1?display+' ('+id+')':display
+   const group={id,name,fields:[]}
+   people.push(group)
+   if(!all&&person!==role)continue
+   currentGroup=group
+   const prefix='人物 · '+name+' · ',a=person.affection_system
+   add(prefix+'位置',person.current_location)
+   add(prefix+'状态',person.current_state)
    add(prefix+'好感',a?.affection_score,a?.inner_favor,a?.outer_attitude)
+   const score=a?.affection_score
+   if(values[prefix+'好感']&&(typeof score==='number'||typeof score==='string'&&score.trim())&&Number.isFinite(Number(score)))
+    group.score=Number(score)
    add(prefix+'变化原因',a?.last_delta,a?.last_change_reason)
    for(const [key,label] of Object.entries({trust:'信任',tacit_understanding:'默契',conflict:'冲突',distance:'距离'}))
     add(prefix+label,a?.dimensions?.[key]?.level)
-   for(const plan of role.pending_plans||[]){
+   for(const plan of person.pending_plans||[]){
     if(plan?.content)add('计划 · '+name+' · '+(plan.plan_id||plan.content.slice(0,60)),plan.target_time,plan.content)
    }
   }
   const complete=s.coverage?.complete===true
-  const status='已连接 · '+(role?name:'未匹配唯一角色，仅公共状态')+(complete?'':' · 摘要不完整，暂停同步与注入')
-  return {status,values,safe,complete}
+  const status='已连接 · '+(role?(role.name||name):'未匹配唯一角色，仅注入公共状态')+' · 识别 '+people.length+' 人'+(complete?'':' · 摘要不完整，暂停同步与注入')
+  return {status,values,safe,complete,people,publicValues,range:v.global_rules?.affection_score_range}
  }catch{return {status:'柏宝书数据异常，已暂停'}}
 }
-let bookTimer,bookConfig,bookLast='',bookNotify=()=>{}
+let bookTimer,bookConfig,bookLast='',bookState=()=>{},bookNotify=()=>{}
 function scheduleBook(config){
  const chat=scope(context())
  if(config)bookConfig={chat,...config}
  clearTimeout(bookTimer)
- if(!chat||!globalThis.STBaiBaiBook)return
+ if(!chat)return
+ if(!globalThis.STBaiBaiBook)return bookState('同步暂停 · 未连接柏宝书')
  bookTimer=setTimeout(async()=>{
   if(scope(context())!==chat)return
   try{
    const cfg=bookConfig?.chat===chat?bookConfig:await memoryAction(chat,'bbsConfig')
-   if(scope(context())!==chat||!cfg.bbs||cfg.record===false)return
+   if(scope(context())!==chat)return
+   if(!cfg.bbs||cfg.record===false)return bookState(!cfg.bbs?'只读同步未开启':'已暂停，请开启自动记录原文')
    bookConfig={chat,...cfg}
-   const live=readBook(context(),cfg.bbsActor)
-   bookNotify(live)
-   if(!live.complete||!Object.keys(live.values).length)return
-   const key=JSON.stringify([chat,cfg.bbsActor,live.values])
-   if(key===bookLast)return
-   await memoryAction(chat,'bbs',{actor:cfg.bbsActor,values:live.values})
-   if(scope(context())===chat)bookLast=key
-  }catch{if(scope(context())===chat)bookNotify({status:'同步失败，请重新检测连接'})}
+   const snapshot=globalThis.STBaiBaiBook.getSnapshot()
+   const live=readBook(context(),cfg.bbsActor,cfg.bbsAll,snapshot)
+   bookNotify(cfg.bbsAll?live:readBook(context(),cfg.bbsActor,true,snapshot))
+   if(!live.complete)return bookState('同步暂停 · '+live.status)
+   if(!Object.keys(live.values).length)return bookState('同步暂停 · 没有可记录的变量')
+   if(Object.keys(live.values).length>300||Object.entries(live.values).some(([k,v])=>k.length>200||v.length>600))
+    return bookState('同步暂停 · 超过 300 项、字段名 200 字或单项 600 字限制')
+   const key=JSON.stringify([chat,cfg.bbsActor,cfg.bbsAll,live.values])
+   if(key===bookLast)return bookState('已同步 · 暂无新变化')
+   const {stamp}=await memoryAction(chat,'bbs',{actor:cfg.bbsActor,all:cfg.bbsAll,values:live.values})
+   if(scope(context())===chat&&Number.isFinite(stamp)){
+    bookLast=key
+    bookState('已同步 · '+Object.keys(live.values).length+' 项',stamp)
+   }
+  }catch(e){if(scope(context())===chat)bookState('同步失败 · '+e.message)}
  },450)
 }
 if(typeof window!=='undefined'&&window.addEventListener){
@@ -291,7 +317,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.7.0</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.7.1</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-library hidden><summary>分类记忆 · 查看与管理</summary>
@@ -311,11 +337,12 @@ function mount(){
  <fieldset>
  <section data-options>
  <details data-book><summary>柏宝书兼容中心</summary>
- <p data-book-status></p>
+ <p data-book-status></p><p data-sync></p><p data-stamp></p>
  <label>只读同步到本地<input type="checkbox" name="bbs"></label>
+ <label>同步全部 NPC（含新增人物）<input type="checkbox" name="bbsAll"></label>
  <label>召回时注入当前变量<input type="checkbox" name="bbsInject"></label>
- <label>角色名或变量键<input type="text" name="bbsActor" maxlength="80" placeholder="默认按角色卡名称匹配"></label>
- <p>保存后生效。注入会把筛选后的变量发给聊天模型。未匹配时只读公共状态。秘密按字面过滤，无法识别改写。</p>
+ <label>注入角色<select name="bbsActor"></select></label>
+ <p>保存后生效。注入会把筛选后的变量发给聊天模型。多人同步仅用于本地记录，注入只含公共状态和所选角色。秘密按字面过滤，无法识别改写。</p>
  <button type="button" data-check-book>检测连接</button>
  <details><summary>当前变量</summary><div data-book-values></div></details>
  <details data-log><summary>变化记录</summary><div data-book-log></div></details>
@@ -369,6 +396,7 @@ function mount(){
  #stm-dialog *{box-sizing:border-box;text-shadow:none!important;color:#35291f!important;letter-spacing:normal}
  #stm-history{margin-bottom:14px;font-size:14px}
  #stm-history .stm-row{padding-top:10px}
+ [data-book-values] progress{width:100%;accent-color:#ad5346;height:12px}
  #stm-history progress{width:100%;accent-color:#295c4a;height:14px}
  #stm-history [data-message]{margin:6px 0}
  #stm-dialog #stm-history button{width:100%;margin:4px 0 14px;background:#295c4a!important;color:white!important}
@@ -431,14 +459,25 @@ function mount(){
  }
  dialog.onclose=()=>{sequence++}
  const el=s=>root.querySelector(s),field=n=>el('[name="'+n+'"]'),status=el('[role=status]')
- bookNotify=live=>{
+ bookState=(message,stamp)=>{
+  el('[data-sync]').textContent=message
+  if(stamp!==undefined)el('[data-stamp]').textContent=stamp?'上次同步成功 · '+new Date(stamp).toLocaleString():'暂无成功同步记录'
+  if(stamp&&el('[data-log]').open)bookHistory()
+ }
+ bookNotify=(live,selected=field('bbsActor').value)=>{
+  const select=field('bbsActor')
+  select.replaceChildren(new Option('自动匹配角色卡', ''))
+  for(const person of live.people||[])select.add(new Option(person.name,person.id))
+  if(selected&&![...select.options].some(x=>x.value===selected))select.add(new Option(selected+'（已保存）',selected))
+  select.value=selected
   el('[data-book-status]').textContent=live.status
   const box=el('[data-book-values]')
+  const expanded=new Set([...box.querySelectorAll('details[open]')].map(x=>x.dataset.person))
   box.replaceChildren()
-  for(const [key,value] of Object.entries(live.values||{})){
+  function line(parent,key,value){
    const row=document.createElement('p')
    row.textContent=key+'：'+value
-   box.append(row)
+   parent.append(row)
    if(key.startsWith('计划 · '))button(row,'查找相关伏笔',()=>{
     field('find').value=value.split(' · ').at(-1).slice(0,60)
     field('filter').value='剧情伏笔'
@@ -450,8 +489,30 @@ function mount(){
     library.scrollIntoView()
    })
   }
+  for(const [key,value] of Object.entries(live.publicValues||{}))line(box,key,value)
+  for(const person of live.people||[]){
+   const section=document.createElement('details'),title=document.createElement('summary')
+   section.dataset.person=person.id
+   section.open=expanded.has(person.id)
+   title.textContent=person.name
+   section.append(title)
+   if(person.score!==undefined){
+    const [min,max]=Array.isArray(live.range)&&live.range.length===2&&live.range.every(Number.isFinite)&&live.range[1]>live.range[0]?live.range:[0,100]
+    title.textContent+=' · 好感 '+person.score+' / '+max
+    const bar=document.createElement('progress')
+    bar.max=max-min
+    bar.value=person.score-min
+    bar.setAttribute('aria-label',person.name+'好感度')
+    section.append(bar)
+   }
+   for(const [key,value] of person.fields)line(section,key,value)
+   if(!person.fields.length)section.append('暂无可显示的状态')
+   box.append(section)
+  }
  }
- el('[data-check-book]').onclick=()=>bookNotify(readBook(context(),field('bbsActor').value.trim()))
+ const previewBook=()=>bookNotify(readBook(context(),field('bbsActor').value,true))
+ field('bbsActor').onchange=previewBook
+ el('[data-check-book]').onclick=()=>{previewBook();bookLast='';scheduleBook()}
  async function bookHistory(offset=0){
   const chat=scope(context()),box=el('[data-book-log]')
   box.textContent='读取中…'
@@ -732,11 +793,12 @@ function mount(){
    const o=data.options
    field('bbs').checked=!!o.bbs
    field('bbsInject').checked=!!o.bbsInject
-   field('bbsActor').value=o.bbsActor||''
-   if(typeof o.bbs==='boolean'){
-    bookNotify(readBook(context(),o.bbsActor))
-    scheduleBook({bbs:o.bbs,bbsActor:o.bbsActor,record:o.record})
-   }else el('[data-book-status]').textContent='请更新后端至 0.7.0'
+   field('bbsAll').checked=!!o.bbsAll
+   if(typeof o.bbsAll==='boolean'){
+    bookState(!o.bbs?'只读同步未开启':o.record===false?'请开启自动记录原文':'等待同步',data.lastSync)
+    bookNotify(readBook(context(),o.bbsActor,true),o.bbsActor)
+    scheduleBook({bbs:o.bbs,bbsAll:o.bbsAll,bbsActor:o.bbsActor,record:o.record})
+   }else el('[data-book-status]').textContent='请更新后端至 0.7.1'
 
    el('[data-perf]').hidden=!Number.isInteger(o.keep)
    const total=context().chat?.length||0
@@ -860,7 +922,8 @@ function mount(){
  }
 
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
-  bookNotify({status:''})
+  bookNotify({status:''},'')
+  bookState('',0)
   el('[data-book-log]').replaceChildren()
   cardSeq++;cardPage=0;library.hidden=true;results.replaceChildren();el('[data-grid]').replaceChildren()
   el('[data-report]').textContent=''
