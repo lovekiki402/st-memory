@@ -324,3 +324,24 @@ test('定向补提限定来源并保留原进度、动态状态和旧卡',t=>{
  assert.equal(m.browse('x').length,2)
  assert.equal(m.recall('x','').cards.find(x=>x.layer==='动态').body,'已恢复')
 })
+
+test('叙事长度与模型章节校验，过期结果不会覆盖',t=>{
+ const db=plugin.open(':memory:'),m=db.memory
+ t.after(()=>db.close())
+ db.save('x',{mode:'st',auto:true,interval:1,style:'mixed',summaryLength:300,chapterLength:800,stageLength:1200,dialogue:true})
+ db.sync('x',{rev:'',start:0,rows:Array.from({length:10},(_,i)=>'原文'+i)})
+ for(let i=0;i<10;i+=2){
+  const job=m.claim('x')
+  assert.match(job.prompt,/300字以内/)
+  assert.match(job.prompt,/重要对白/)
+  assert.ok(m.finish('x',job.token,JSON.stringify([{category:'场景记忆',layer:'摘要',body:'发现新线索'+i+'。',source:i,weight:4}])))
+ }
+ const job=m.chapter('x',2)
+ assert.equal(job.rows.length,5)
+ assert.equal(job.limit,800)
+ assert.throws(()=>m.chapterFinish('x',job,JSON.stringify({body:'字'.repeat(801)})))
+ m.chapterFinish('x',job,JSON.stringify({body:'整理后的章节。'}))
+ assert.equal(m.recall('x','').cards.find(x=>x.layer==='章节').body,'整理后的章节。')
+ assert.throws(()=>m.chapterFinish('x',job,JSON.stringify({body:'过期覆盖'})))
+ assert.equal(m.chapter('other',2),null)
+})
