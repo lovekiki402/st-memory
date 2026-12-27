@@ -500,3 +500,23 @@ test('长聊天翻页再 roll 会自动同步末尾，旧楼层改写仍暂停',
  assert.equal(requests.slice(count).filter(x=>x.rows&&x.action!=='audit').length,0)
  assert.equal(db.list(key,56,1)[0].raw.includes('原文4'),true)
 })
+
+test('模型从正文识别 NPC 候选，拒绝猜名并在改写后撤销',t=>{
+ const db=plugin.open(':memory:'),k='npc',m=db.memory
+ t.after(()=>db.close())
+ db.save(k,{mode:'st',auto:true,interval:1})
+ let chat=db.sync(k,{rev:'',start:0,rows:['["旁白",false,0,"沈清禾走进书房"]','["NPC",false,0,"她停下"]']})
+ let batch=m.claim(k)
+ assert.match(batch.prompt,/角色卡名不是 NPC 名/)
+ const item={category:'人物档案',body:'沈清禾进入书房',weight:4,source:0,npcName:'沈清禾'}
+ assert.equal(m.finish(k,batch.token,JSON.stringify([item])),true)
+ assert.deepEqual(db.npcCandidates(k).map(x=>x.name),['沈清禾'])
+ assert.equal(db.native.read(k).current.values.characters.npc_6c88_6e05_79be.name,'沈清禾')
+ assert.equal(db.native.read(k).current.origin,'auto-npc')
+ chat=db.sync(k,{rev:chat.rev,start:0,rows:['["旁白",false,0,"新场景"]','["NPC",false,0,"她停下"]']})
+ assert.deepEqual(db.npcCandidates(k),[])
+ assert.equal(db.native.read(k).current,null)
+ batch=m.claim(k,true)
+ assert.equal(m.finish(k,batch.token,JSON.stringify([{...item,npcName:'虚构人'}])),false)
+ assert.deepEqual(db.npcCandidates(k),[])
+})

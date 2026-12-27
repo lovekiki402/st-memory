@@ -377,7 +377,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.1</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.2</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
@@ -449,6 +449,7 @@ function mount(){
  <details data-native hidden><summary>原生变量 · 试用</summary>
  <p>独立保存到当前聊天，不会自动更新或注入，不替代柏宝书。导入可能包含秘密；仅在本机编辑与保存。保存绑定当前最后一楼，重写经核对同步后自动回退，旧版本保留。</p>
  <p data-native-status></p>
+ <details><summary>聊天中识别的 NPC</summary><p>自动提取的人物档案会按正文姓名建立原生变量。名字须出现在来源楼层原文；请核对候选，发现误识别可手动修正。</p><div data-native-npcs></div></details>
  <button type="button" data-native-read>重新读取（放弃草稿）</button>
  <button type="button" data-native-template>填入空白模板</button>
  <button type="button" data-native-import>预览柏宝书快照</button>
@@ -606,6 +607,25 @@ function mount(){
   nativeDirty=false
   changed.delete(nativeBox)
   nativeStatus.textContent=data.current?'已保存 · 第 '+(data.current.floor+1)+' 楼 · '+new Date(data.current.stamp).toLocaleString():'当前无有效变量；可填入模板或导入柏宝书快照'
+  const candidates=el('[data-native-npcs]')
+  candidates.replaceChildren()
+  for(const npc of data.npcCandidates||[]){
+   const p=document.createElement('p')
+   p.textContent=npc.name+' · 来源第 '+(npc.source+1)+' 楼'
+   button(p,'加入变量草稿',()=>{
+    try{
+     const value=nativeBox.value.trim()?JSON.parse(nativeBox.value):{engine_meta:{system_name:'ST_Memory_Native',version:'1.0'},global_rules:{},protagonist:{},characters:{}}
+     if(!value.characters||typeof value.characters!=='object'||Array.isArray(value.characters))throw Error('人物字段格式错误')
+     if(Object.values(value.characters).some(x=>x?.name===npc.name)){nativeStatus.textContent='变量中已有该人物';return}
+     const id='npc_'+Array.from(npc.name).map(c=>c.codePointAt(0).toString(16)).join('_')
+     if(value.characters[id])throw Error('人物标识冲突，请手动核对')
+     value.characters[id]={name:npc.name,identity:'',current_location:'',current_state:'',affection_system:{},cognitive_boundary:{known_facts:[],unknown_secrets:[],held_secrets:[]},pending_plans:[]}
+     nativeDraft(value)
+    }catch(e){nativeStatus.textContent=e.message}
+   })
+   candidates.append(p)
+  }
+  if(!data.npcCandidates?.length)candidates.textContent='暂无候选。请先用模型提取包含 NPC 的新聊天。'
   const list=el('[data-native-list]')
   list.replaceChildren()
   for(const row of (data.history||[]).slice(0,20)){
@@ -644,7 +664,7 @@ function mount(){
    nativeRender(data)
   }catch(e){if(ticket===nativeTicket)nativeStatus.textContent=e.message}
  }
- el('[data-native]').ontoggle=()=>{if(el('[data-native]').open&&nativeChat!==scope(context()))nativeLoad()}
+ el('[data-native]').ontoggle=()=>{if(el('[data-native]').open&&!nativeDirty)nativeLoad()}
  el('[data-native-read]').onclick=()=>nativeLoad()
  el('[data-native-template]').onclick=()=>{
   if(nativeDirty&&!confirm('放弃未保存的变量草稿？'))return
@@ -1249,7 +1269,7 @@ function mount(){
    if(!Number.isInteger(o.keep))el('[data-backlog]').textContent=''
    el('[data-version]').textContent=data.categories?'已提取至第 '+data.processed+' 条'+(data.failures?' · 失败 '+data.failures+' 次':''):'请在 Termux 更新后端并重启酒馆以启用分类记忆'
    el('#stm-api').hidden=!data.categories
-   if(data.backendVersion!=='0.9.0')el('[data-version]').textContent+=' · 请更新后端至 0.9.0 并重启酒馆'
+   if(!['0.9.0','0.9.2'].includes(data.backendVersion))el('[data-version]').textContent+=' · 请更新后端至 0.9.0 并重启酒馆'
    if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){
@@ -1398,7 +1418,7 @@ function mount(){
  }
 
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
-  nativeTicket++;nativeData=null;nativeChat=null;nativeDirty=false;nativeBox.value='';nativeStatus.textContent='';el('[data-native-list]').replaceChildren();el('[data-native]').open=false
+  nativeTicket++;nativeData=null;nativeChat=null;nativeDirty=false;nativeBox.value='';nativeStatus.textContent='';el('[data-native-list]').replaceChildren();el('[data-native-npcs]').replaceChildren();el('[data-native]').open=false
   catalogTicket++;el('[data-catalog-list]').replaceChildren();el('[data-repair]').replaceChildren();el('[data-chat-state]').textContent='待核对'
   leaveCenter();el('[data-center]').hidden=true;el('[data-instructions]').value=''
   snapshot=null;logSeq++;el('[data-kind]').value='全部'

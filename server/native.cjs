@@ -53,7 +53,26 @@ exports.open=(db,sql,transaction,state)=>{
    return read(k)
   })
  }
- return {read,save,
+ function addCandidates(k,candidates,floor){
+  if(!candidates.length)return
+  const before=read(k).current
+  if(before&&before.floor>floor)return
+  const values=before?.values||{engine_meta:{system_name:'ST_Memory_Native',version:'1.0'},global_rules:{},protagonist:{},characters:{}}
+  const known=new Set(Object.values(values.characters).map(x=>x?.name))
+  let changed=false
+  for(const name of candidates){
+   if(known.has(name))continue
+   const id='npc_'+Array.from(name).map(c=>c.codePointAt(0).toString(16)).join('_')
+   if(values.characters[id])continue
+   values.characters[id]={name,identity:'',current_location:'',current_state:'',affection_system:{},cognitive_boundary:{known_facts:[],unknown_secrets:[],held_secrets:[]},pending_plans:[]}
+   known.add(name);changed=true
+  }
+  if(!changed)return
+  const json=validate(values)
+  sql('INSERT INTO native_versions(k,version,floor,stamp,origin,json,active) VALUES(?,?,?,?,?,?,1)')
+   .run(k,randomUUID(),floor,Date.now(),'auto-npc',json)
+ }
+ return {read,save,addCandidates,
   version:(k,id)=>{
    const row=sql('SELECT json,floor,active FROM native_versions WHERE k=? AND id=?').get(k,id)
    return row?{values:JSON.parse(row.json),floor:row.floor,active:row.active}:null
