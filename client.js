@@ -2,6 +2,35 @@ const context=()=>SillyTavern.getContext()
 const scope=c=>!c.groupId&&c.chatId&&c.characters[c.characterId]?.avatar?
  JSON.stringify([c.characters[c.characterId].avatar,c.chatId]):null
 const set=text=>context().setExtensionPrompt('st-memory',text,1,2,false,1)
+const diagnostics=(()=>{
+ let enabled=false,session=0,observer,frame,rows=[]
+ const clock=()=>performance.now()
+ const begin=()=>enabled?{time:clock(),session}:null
+ const add=(label,ms,token)=>{
+  if(!enabled||token!==session||!Number.isFinite(ms))return
+  rows.push({label,ms:Math.round(ms*10)/10})
+  if(rows.length>80)rows.shift()
+ }
+ const end=(label,start)=>{if(start)add(label,clock()-start.time,start.session)}
+ function toggle(value){
+  enabled=value;session++
+  observer?.disconnect();observer=null
+  if(frame!=null&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(frame)
+  if(value&&typeof PerformanceObserver!=='undefined'){
+   try{
+    const token=session
+    observer=new PerformanceObserver(list=>{for(const entry of list.getEntries())add('页面主线程长任务（无法归因）',entry.duration,token)})
+    observer.observe({type:'longtask',buffered:false})
+   }catch{}
+  }
+ }
+ return {begin,end,toggle,clear:()=>{rows=[];toggle(enabled)},read:()=>rows.map(x=>({...x})),
+  switched:()=>{
+   const start=begin()
+   if(!start)return
+   if(typeof requestAnimationFrame==='function')frame=requestAnimationFrame(()=>end('聊天切换事件至下一帧',start))
+  }}
+})()
 const batchSize=20
 const encode=m=>JSON.stringify([m.name,m.is_user,m.swipe_id,m.mes])
 let verifiedChat=null,saved,epoch=0,job=null,dirtyFrom=Infinity,pausedChat=null
@@ -16,6 +45,7 @@ function invalidate(){
 const {eventSource,eventTypes}=context()
 for(const name of ['CHAT_CHANGED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED','MESSAGE_SWIPED']){
  if(eventTypes[name])eventSource.on(eventTypes[name],index=>{
+  if(name==='CHAT_CHANGED')diagnostics.switched()
   stopImport()
   dirtyFrom=name==='CHAT_CHANGED'?Infinity:Math.min(dirtyFrom,Number.isInteger(index)&&index>=0?index:0)
   verifiedChat=null
@@ -65,10 +95,16 @@ function trimContext(messages,original,result,type,through){
  return removed
 }
 async function memoryAction(chat,action,extra={}){
+ const timing=diagnostics.begin()
+ try{
  const r=await fetch('/api/plugins/st-memory/recall',{method:'POST',headers:context().getRequestHeaders(),
   signal:AbortSignal.timeout(60000),body:JSON.stringify({chat,action,...extra})})
  if(!r.ok)throw Error(r.status===409?'记录已变化，请刷新':r.status===422?'提取结果无效，未推进进度':'记忆服务 HTTP '+r.status)
- return r.json()
+ return await r.json()
+ }finally{
+  const label={audit:'完整聊天核对请求',bbs:'变量同步请求',bbsConfig:'变量设置请求',cards:'分类记录请求',panel:'面板数据请求',catalog:'聊天目录请求'}[action]||'其他插件请求'
+  diagnostics.end(label,timing)
+ }
 }
 function storyDate(value){
  const m=String(value||'').match(/^(\d{4})[年./-](\d{1,2})[月./-](\d{1,2})(?:日|\b)/)
@@ -77,6 +113,7 @@ function storyDate(value){
  return Number.isFinite(Date.parse(date))&&new Date(date).toISOString().startsWith(date)?date:''
 }
 function readBook(c,actor='',all=false,snapshot){
+ const timing=diagnostics.begin()
  try{
   const api=globalThis.STBaiBaiBook
   if(!api?.getSnapshot)return {status:'未连接柏宝书'}
@@ -156,7 +193,7 @@ function readBook(c,actor='',all=false,snapshot){
   const missing=(s.coverage?.missingAiFloors||[]).filter(i=>Number.isInteger(i)&&i>=0).map(i=>i+1)
   const warning=complete?'':'摘要不完整，变量可能过期。仅预览，暂停写入和注入。'+(missing.length?'缺少第 '+missing.join('、')+' 楼（从 1 计）':'')
   return {status,warning,plans,values,safe,complete,people,publicValues,range:v.global_rules?.affection_score_range}
- }catch{return {status:'柏宝书数据异常，已暂停'}}
+ }catch{return {status:'柏宝书数据异常，已暂停'}}finally{diagnostics.end('读取与整理柏宝书变量',timing)}
 }
 let bookTimer,bookConfig,bookLast='',bookState=()=>{},bookNotify=()=>{}
 function scheduleBook(config){
@@ -339,9 +376,16 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.8.2</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.8.3</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
+ <details data-diagnostic><summary>性能诊断（可关闭）</summary>
+ <label>启用本次页面诊断<input type="checkbox" data-diagnostic-toggle></label>
+ <p>先开启，再切换到卡顿的角色卡，回来刷新结果。只保留最近80条耗时，不记录正文或密钥，刷新网页后自动关闭。</p>
+ <p>切换事件之后才开始计时，无法测到此前的角色加载。页面长任务不能判断由哪个插件造成。</p>
+ <button data-diagnostic-refresh>刷新诊断结果</button><button data-diagnostic-clear>清空记录</button><button data-diagnostic-export>导出诊断</button>
+ <pre data-diagnostic-result style="white-space:pre-wrap"></pre>
+ </details>
  <details data-database><summary>聊天数据库 · 分区与核对</summary>
  <p>按账号、角色卡标识、聊天标识隔离。同一 SQLite 文件中有多份聊天分区，日期用于排序。复制与重命名产生新标识时保留独立分区，不自动合并。</p>
  <p data-chat-state></p><button data-verify>核对当前完整聊天</button><div data-repair></div>
@@ -550,6 +594,7 @@ function mount(){
  }
  el('[data-view-log]').onclick=()=>{el('[data-story]').open=true;el('[data-log]').open=true;el('[data-story]').scrollIntoView()}
  bookNotify=(live,selected=field('bbsActor').value)=>{
+  const timing=diagnostics.begin()
   const select=field('bbsActor')
   select.replaceChildren(new Option('自动匹配角色卡', ''))
   for(const person of live.people||[])select.add(new Option(person.name,person.id))
@@ -596,6 +641,7 @@ function mount(){
    if(!person.fields.length)section.append('暂无可显示的状态')
    box.append(section)
   }
+  diagnostics.end('变量面板构建',timing)
  }
  const previewBook=()=>bookNotify(readBook(context(),field('bbsActor').value,true))
  field('bbsActor').onchange=previewBook
@@ -620,6 +666,20 @@ function mount(){
   }catch{box.textContent='无法读取变化记录'}
  }
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
+ const diagnosticText=()=>{
+  const rows=diagnostics.read()
+  return 'ST Memory 0.8.3 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+   (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
+ }
+ const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
+ el('[data-diagnostic-toggle]').onchange=event=>{diagnostics.toggle(event.target.checked);showDiagnostics()}
+ el('[data-diagnostic-refresh]').onclick=showDiagnostics
+ el('[data-diagnostic-clear]').onclick=()=>{diagnostics.clear();showDiagnostics()}
+ el('[data-diagnostic-export]').onclick=()=>{
+  const url=URL.createObjectURL(new Blob([diagnosticText()],{type:'text/plain;charset=utf-8'})),a=document.createElement('a')
+  a.href=url;a.download='st-memory-performance.txt';a.click()
+  setTimeout(()=>URL.revokeObjectURL(url),1000)
+ }
  const update=el('[data-update]'),feedback=el('[data-update-status]')
  const changed=new WeakSet()
  root.addEventListener('input',e=>changed.add(e.target))
@@ -1014,6 +1074,7 @@ function mount(){
   return b
  }
  async function load(action='panel',extra={}){
+  const timing=diagnostics.begin()
   const chat=scope(context()),id=++sequence
   const group=el('fieldset')
   group.disabled=true
@@ -1146,7 +1207,7 @@ function mount(){
    const pages=el('[data-pages]');pages.replaceChildren()
    if(page)button(pages,'上一页',()=>{page-=20;load()})
    if(page+20<data.n)button(pages,'下一页',()=>{page+=20;load()})
-  }catch(e){if(id===sequence){status.textContent=e.message+' · 重新展开可刷新';group.disabled=false}}
+  }catch(e){if(id===sequence){status.textContent=e.message+' · 重新展开可刷新';group.disabled=false}}finally{diagnostics.end('面板加载总耗时（含请求）',timing)}
  }
  let catalogTicket=0
  async function catalog(offset=0){

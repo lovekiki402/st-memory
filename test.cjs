@@ -364,3 +364,25 @@ test('聊天核对区分新建、继续、回退与重写，目录按账号隔�
  db.sync(k,{rev:db.state(k).rev,start:0,rows:['a','新回复']})
  assert.equal(db.change(k).kind,'重写')
 })
+
+test('诊断关闭零记录、容量有界、停用丢弃在途测量且不导出正文',async()=>{
+ const vm=require('vm'),c={eventSource:{on(){}},eventTypes:{},getRequestHeaders:()=>({})}
+ let now=0
+ const env={SillyTavern:{getContext:()=>c},performance:{now:()=>++now},AbortSignal,
+  fetch:async()=>({ok:true,json:async()=>({secret:'private body'})})}
+ vm.runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
+ const d=vm.runInNewContext('diagnostics',env)
+ await env.memoryAction('private chat','audit',{rows:['private body']})
+ assert.equal(d.read().length,0)
+ d.toggle(true)
+ for(let i=0;i<85;i++)await env.memoryAction('private chat','audit',{rows:['private body']})
+ assert.equal(d.read().length,80)
+ assert.ok(d.read().every(x=>x.ms>0))
+ assert.doesNotMatch(JSON.stringify(d.read()),/private|secret/)
+ const started=d.begin()
+ d.toggle(false)
+ d.end('late',started)
+ assert.equal(d.read().length,80)
+ d.clear()
+ assert.equal(d.read().length,0)
+})
