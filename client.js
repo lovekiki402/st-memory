@@ -99,7 +99,7 @@ async function memoryAction(chat,action,extra={}){
  try{
  const r=await fetch('/api/plugins/st-memory/recall',{method:'POST',headers:context().getRequestHeaders(),
   signal:AbortSignal.timeout(60000),body:JSON.stringify({chat,action,...extra})})
- if(!r.ok)throw Error(r.status===409?'记录已变化，请刷新':r.status===422?'提取结果无效，未推进进度':'记忆服务 HTTP '+r.status)
+ if(!r.ok)throw Error(r.status===413?'所选楼层合计超过 65536 字符，请缩小补提范围':r.status===409?'记录已变化，请刷新':r.status===422?'提取结果无效，未推进进度':'记忆服务 HTTP '+r.status)
  return await r.json()
  }finally{
   const label={audit:'完整聊天核对请求',bbs:'变量同步请求',bbsConfig:'变量设置请求',cards:'分类记录请求',panel:'面板数据请求',catalog:'聊天目录请求'}[action]||'其他插件请求'
@@ -195,7 +195,7 @@ function readBook(c,actor='',all=false,snapshot){
   return {status,warning,plans,values,safe,complete,people,publicValues,range:v.global_rules?.affection_score_range}
  }catch{return {status:'柏宝书数据异常，已暂停'}}finally{diagnostics.end('读取与整理柏宝书变量',timing)}
 }
-let bookTimer,bookConfig,bookLast='',bookState=()=>{},bookNotify=()=>{}
+let bookTimer,bookConfig,bookLast='',bookState=()=>{},bookVisible=()=>false,bookNotify=()=>{}
 function scheduleBook(config){
  const chat=scope(context())
  if(config)bookConfig={chat,...config}
@@ -211,7 +211,7 @@ function scheduleBook(config){
    bookConfig={chat,...cfg}
    const snapshot=globalThis.STBaiBaiBook.getSnapshot()
    const live=readBook(context(),cfg.bbsActor,cfg.bbsAll,snapshot)
-   bookNotify(cfg.bbsAll?live:readBook(context(),cfg.bbsActor,true,snapshot))
+   bookNotify(!cfg.bbsAll&&bookVisible()?readBook(context(),cfg.bbsActor,true,snapshot):live)
    if(!live.complete){bookLast='';return bookState('')}
    if(!Object.keys(live.values).length)return bookState('同步暂停 · 没有可记录的变量')
    if(Object.keys(live.values).length>300||Object.entries(live.values).some(([k,v])=>k.length>200||v.length>600))
@@ -376,7 +376,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.8.3</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.0</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
@@ -417,7 +417,7 @@ function mount(){
  <button data-scan>扫描当前聊天</button><div data-pairs></div>
  </details>
  <details><summary>按楼层重新提取</summary>
- <p>从第 1 楼计，含首尾，最多 20 楼。使用已记录原文，每条最多 1800 字符。调用已保存的模型，可能收费。只补充历史记忆，保留原卡片与摘要进度。</p>
+ <p>从第 1 楼计，含首尾，最多 20 楼。使用已记录原文，完整读取每楼，合计最多 65536 字符；过长请缩小范围。调用已保存的模型，可能收费。只补充历史记忆，保留原卡片与摘要进度。</p>
  <label>起始楼<input type="number" min="1" data-from></label>
  <label>结束楼<input type="number" min="1" data-to></label>
  <button data-redo>重新提取所选楼层</button>
@@ -445,6 +445,17 @@ function mount(){
  <button type="button" data-import>开始导入</button>
  </details>
  <fieldset>
+ <details data-native hidden><summary>原生变量 · 试用</summary>
+ <p>独立保存到当前聊天，不会自动更新或注入，不替代柏宝书。导入可能包含秘密；仅在本机编辑与保存。保存绑定当前最后一楼，重写经核对同步后自动回退，旧版本保留。</p>
+ <p data-native-status></p>
+ <button type="button" data-native-read>重新读取（放弃草稿）</button>
+ <button type="button" data-native-template>填入空白模板</button>
+ <button type="button" data-native-import>预览柏宝书快照</button>
+ <label>变量 JSON<textarea data-native-json rows="12" spellcheck="false" maxlength="262144"></textarea></label>
+ <button type="button" data-native-save>保存当前变量</button>
+ <button type="button" data-native-export>导出已保存变量</button>
+ <details data-native-history><summary>历史版本</summary><div data-native-list></div></details>
+ </details>
  <section data-options>
  <details data-book><summary>柏宝书兼容中心</summary>
  <p data-book-status></p><p data-sync></p><p data-stamp></p>
@@ -567,7 +578,7 @@ function mount(){
   if(dialog.open)return
   if(!dialog.isConnected)document.body.append(dialog)
   dialog.scrollTop=0
-  for(const section of root.querySelectorAll('[data-story],[data-log],[data-records],[data-matches],[data-categories],[data-book],[data-book] details,#stm-history,[data-library]'))section.open=false
+  for(const section of root.querySelectorAll('[data-native],[data-story],[data-log],[data-records],[data-matches],[data-categories],[data-book],[data-book] details,#stm-history,[data-library]'))section.open=false
   dialog.showModal()
   load()
  }
@@ -577,6 +588,97 @@ function mount(){
   el('[data-sync]').textContent=message
   if(stamp!==undefined)el('[data-stamp]').textContent=stamp?'上次同步成功 · '+new Date(stamp).toLocaleString():'暂无成功同步记录'
   if(stamp&&el('[data-log]').open)bookHistory()
+ }
+ let nativeData,nativeChat,nativeTicket=0,nativePage=0,nativeDirty=false,nativeOrigin='manual'
+ const nativeBox=el('[data-native-json]'),nativeStatus=el('[data-native-status]')
+ nativeBox.oninput=()=>{nativeDirty=true;nativeOrigin='manual'}
+ function nativeDraft(value,origin='manual'){
+  nativeOrigin=origin
+  nativeBox.value=JSON.stringify(value,null,2)
+  nativeDirty=true
+  changed.add(nativeBox)
+  nativeStatus.textContent='草稿已填入，检查后点击保存；尚未改动数据库'
+ }
+ function nativeRender(data){
+  nativeData=data
+  nativeBox.value=data.current?JSON.stringify(data.current.values,null,2):''
+  nativeDirty=false
+  changed.delete(nativeBox)
+  nativeStatus.textContent=data.current?'已保存 · 第 '+(data.current.floor+1)+' 楼 · '+new Date(data.current.stamp).toLocaleString():'当前无有效变量；可填入模板或导入柏宝书快照'
+  const list=el('[data-native-list]')
+  list.replaceChildren()
+  for(const row of (data.history||[]).slice(0,20)){
+   const p=document.createElement('p')
+   p.textContent='第 '+(row.floor+1)+' 楼 · '+(row.active?'历史快照':'重写后失效')+' · '+new Date(row.stamp).toLocaleString()
+   list.append(p)
+   button(p,'载入为草稿',async()=>{
+    if(nativeDirty&&!confirm('放弃未保存的变量草稿？'))return
+    const chat=nativeChat,ticket=++nativeTicket,draft=nativeBox.value
+    try{
+     const old=await memoryAction(chat,'nativeVersion',{id:row.id})
+     if(ticket===nativeTicket&&scope(context())===chat){
+      if(nativeBox.value!==draft){nativeStatus.textContent='你已编辑草稿，未覆盖为历史版本';return}
+      nativeDraft(old.values)
+     }
+    }catch(e){if(ticket===nativeTicket)nativeStatus.textContent=e.message}
+   })
+  }
+  if(!data.history?.length)list.textContent='暂无版本'
+  if(nativePage)button(list,'上一页',()=>nativeLoad(nativePage-20))
+  if(data.history?.length>20)button(list,'下一页',()=>nativeLoad(nativePage+20))
+ }
+ async function nativeLoad(offset=0){
+  if(nativeDirty&&!confirm('放弃未保存的变量草稿？'))return
+  const chat=scope(context()),ticket=++nativeTicket,atEpoch=epoch
+  if(!chat)return
+  nativeStatus.textContent='读取中…'
+  nativeData=null
+  try{
+   const draft=nativeBox.value
+   const data=await memoryAction(chat,'nativeRead',{offset})
+   if(ticket!==nativeTicket||scope(context())!==chat)return
+   if(atEpoch!==epoch){nativeStatus.textContent='聊天已变化，请重新读取';return}
+   nativeChat=chat;nativePage=offset
+   if(nativeBox.value!==draft){nativeData=data;nativeStatus.textContent='版本已读取，保留你的未保存草稿';return}
+   nativeRender(data)
+  }catch(e){if(ticket===nativeTicket)nativeStatus.textContent=e.message}
+ }
+ el('[data-native]').ontoggle=()=>{if(el('[data-native]').open&&nativeChat!==scope(context()))nativeLoad()}
+ el('[data-native-read]').onclick=()=>nativeLoad()
+ el('[data-native-template]').onclick=()=>{
+  if(nativeDirty&&!confirm('放弃未保存的变量草稿？'))return
+  nativeDraft({engine_meta:{system_name:'ST_Memory_Native',version:'1.0',current_anchor_time:'',current_location:''},
+   global_rules:{affection_score_range:[0,100],max_increase_per_turn:0.3},protagonist:{id:'',name:'',Status:{outfit:'',injuries_and_marks:[]},inventory:[]},characters:{}})
+ }
+ el('[data-native-import]').onclick=()=>{
+  if(nativeDirty&&!confirm('放弃未保存的变量草稿？'))return
+  try{
+   const raw=globalThis.STBaiBaiBook?.getSnapshot()
+   const checked=readBook(context(),field('bbsActor').value,true,raw)
+   if(!checked.complete)throw Error(checked.warning||checked.status||'柏宝书快照不可用')
+   nativeDraft(raw.vars,'baibai')
+  }catch(e){nativeStatus.textContent=e.message}
+ }
+ el('[data-native-save]').onclick=async event=>{
+  const chat=scope(context()),ticket=nativeTicket,trigger=event.currentTarget,atEpoch=epoch
+  if(!nativeData||chat!==nativeChat){nativeStatus.textContent='请先读取当前聊天的变量与版本';return}
+  trigger.disabled=true
+  try{
+   const draft=nativeBox.value,values=JSON.parse(draft)
+   const result=await memoryAction(chat,'nativeSave',{rev:nativeData.rev,version:nativeData.version,values,origin:nativeOrigin,rows:context().chat.map(encode)})
+   if(ticket!==nativeTicket||scope(context())!==chat||atEpoch!==epoch)return
+   nativeData={...nativeData,...result}
+   if(nativeBox.value!==draft){nativeStatus.textContent='提交版本已保存，新输入仍是未保存草稿';return}
+   nativeDirty=false
+   await nativeLoad()
+  }catch(e){if(ticket===nativeTicket)nativeStatus.textContent=e.message+'；保存失败时请检查 JSON、数值范围，并确认历史已全部导入且无重写冲突'}
+  finally{trigger.disabled=false}
+ }
+ el('[data-native-export]').onclick=()=>{
+  if(!nativeData?.current)return
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(nativeData.current.values,null,2)],{type:'application/json'}))
+  a.download='st-memory-variables.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
  }
  let lastBook
  function reminders(){
@@ -592,8 +694,17 @@ function mount(){
    box.append(row)
   }
  }
+ el('[data-story]').ontoggle=()=>{if(dialog.open&&el('[data-story]').open){lastBook=readBook(context(),field('bbsActor').value,true);reminders()}}
  el('[data-view-log]').onclick=()=>{el('[data-story]').open=true;el('[data-log]').open=true;el('[data-story]').scrollIntoView()}
+ let renderedBook=''
+ bookVisible=()=>dialog.open&&el('[data-book]').open
  bookNotify=(live,selected=field('bbsActor').value)=>{
+  lastBook=live
+  if(dialog.open&&el('[data-story]').open)reminders()
+  if(!bookVisible())return
+  const signature=JSON.stringify([live,selected])
+  if(signature===renderedBook)return
+  renderedBook=signature
   const timing=diagnostics.begin()
   const select=field('bbsActor')
   select.replaceChildren(new Option('自动匹配角色卡', ''))
@@ -643,6 +754,11 @@ function mount(){
   }
   diagnostics.end('变量面板构建',timing)
  }
+ el('[data-book]').ontoggle=()=>{
+  if(bookVisible()){
+   previewBook()
+  }
+ }
  const previewBook=()=>bookNotify(readBook(context(),field('bbsActor').value,true))
  field('bbsActor').onchange=previewBook
  el('[data-check-book]').onclick=()=>{previewBook();bookLast='';scheduleBook()}
@@ -668,7 +784,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.8.3 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.0 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
@@ -1099,6 +1215,7 @@ function mount(){
    if(['save','edit','restore'].includes(action))invalidate()
    for(const x of root.querySelectorAll('[data-options] input,[data-options] select,[data-options] textarea'))changed.delete(x)
    snapshot=data
+   el('[data-native]').hidden=!data.native
    progress()
    if(data.change)el('[data-chat-state]').textContent='上次同步 · '+data.change.kind+' · 第 '+(data.change.first+1)+' 楼起'
    const o=data.options
@@ -1107,7 +1224,8 @@ function mount(){
    field('bbsAll').checked=!!o.bbsAll
    if(typeof o.bbsAll==='boolean'){
     bookState(!o.bbs?'只读同步未开启':o.record===false?'请开启自动记录原文':'等待同步',data.lastSync)
-    bookNotify(readBook(context(),o.bbsActor,true),o.bbsActor)
+    if(bookVisible())bookNotify(readBook(context(),o.bbsActor,true),o.bbsActor)
+    else field('bbsActor').replaceChildren(new Option(o.bbsActor||'自动匹配角色卡',o.bbsActor||''))
     scheduleBook({bbs:o.bbs,bbsAll:o.bbsAll,bbsActor:o.bbsActor,record:o.record})
    }else el('[data-book-status]').textContent='请更新后端至 0.8.0'
 
@@ -1130,6 +1248,7 @@ function mount(){
    if(!Number.isInteger(o.keep))el('[data-backlog]').textContent=''
    el('[data-version]').textContent=data.categories?'已提取至第 '+data.processed+' 条'+(data.failures?' · 失败 '+data.failures+' 次':''):'请在 Termux 更新后端并重启酒馆以启用分类记忆'
    el('#stm-api').hidden=!data.categories
+   if(data.backendVersion!=='0.9.0')el('[data-version]').textContent+=' · 请更新后端至 0.9.0 并重启酒馆'
    if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){
@@ -1278,10 +1397,11 @@ function mount(){
  }
 
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
+  nativeTicket++;nativeData=null;nativeChat=null;nativeDirty=false;nativeBox.value='';nativeStatus.textContent='';el('[data-native-list]').replaceChildren();el('[data-native]').open=false
   catalogTicket++;el('[data-catalog-list]').replaceChildren();el('[data-repair]').replaceChildren();el('[data-chat-state]').textContent='待核对'
   leaveCenter();el('[data-center]').hidden=true;el('[data-instructions]').value=''
   snapshot=null;logSeq++;el('[data-kind]').value='全部'
-  bookNotify({status:''},'')
+  renderedBook='';bookNotify({status:''},'')
   bookState('',0)
   el('[data-book-log]').replaceChildren()
   cardSeq++;cardPage=0;library.hidden=true;results.replaceChildren();el('[data-grid]').replaceChildren()
@@ -1290,7 +1410,7 @@ function mount(){
   field('prompt').value='';field('filter').replaceChildren();el('[data-version]').textContent=''
   metrics=null;clearTimeout(idleTimer);pendingChat=null
   job=null;snapshot=null;notice='';history.hidden=true
-  for(const section of root.querySelectorAll('[data-story],[data-log],[data-records],[data-matches],[data-categories],[data-book],[data-book] details,#stm-history,[data-library]'))section.open=false
+  for(const section of root.querySelectorAll('[data-native],[data-story],[data-log],[data-records],[data-matches],[data-categories],[data-book],[data-book] details,#stm-history,[data-library]'))section.open=false
   el("[data-total]").textContent=""
   sequence++;loaded=null;page=0;showTokens(0)
   el('[data-list]').replaceChildren()

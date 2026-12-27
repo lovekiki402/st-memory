@@ -190,7 +190,7 @@ test('三级摘要只覆盖完整批次，回退撤销上层，连续失败暂�
  for(let i=0;i<3;i++)assert.equal(m.finish(k,m.claim(k).token,'invalid'),false)
  assert.equal(m.claim(k),null)
  assert.ok(submit(270,true))
- assert.deepEqual(m.recall(k,'').ranges,[[0,250],[270,280]])
+ assert.deepEqual(m.recall(k,'').ranges,[[0,250],[260,280]])
  assert.deepEqual(m.recall('other','').ranges,[])
  db.sync(k,{rev,start:249,rows:['重写']})
  assert.deepEqual(m.overview(k).map(x=>x.n),[24,4])
@@ -385,4 +385,90 @@ test('诊断关闭零记录、容量有界、停用丢弃在途测量且不导�
  assert.equal(d.read().length,80)
  d.clear()
  assert.equal(d.read().length,0)
+})
+
+test('长楼层完整提取与批次输入预算，超限补提不领取任务',t=>{
+ const db=plugin.open(':memory:'),m=db.memory,k='long'
+ t.after(()=>db.close())
+ db.save(k,{mode:'st',auto:true,interval:5})
+ const rows=Array.from({length:10},(_,i)=>'段'.repeat(12000)+'关键结局'+i)
+ db.sync(k,{rev:'',start:0,rows})
+ let batch=m.claim(k,true)
+ assert.equal(batch.rows[0].raw.length,rows[0].length)
+ assert.ok(batch.rows[0].raw.endsWith('关键结局0'))
+ assert.ok(batch.rows.reduce((n,r)=>n+r.raw.length,0)<=24000)
+ assert.ok(m.finish(k,batch.token,JSON.stringify([{category:'场景记忆',layer:'摘要',body:'关键结局0',weight:4,source:0}])))
+ assert.deepEqual(m.recall(k,'').ranges,[[0,batch.rows.length]])
+ assert.throws(()=>m.claim(k,true,[0,10]),/range too large/)
+ batch=m.claim(k,true)
+ assert.ok(batch)
+ assert.equal(batch.rows[0].i,1)
+})
+
+const nativeValue=()=>({engine_meta:{current_location:'旧图书馆'},global_rules:{affection_score_range:[0,100],max_increase_per_turn:0.3},protagonist:{inventory:[]},characters:{lin:{affection_system:{affection_score:20}}}})
+test('原生变量按聊天隔离、版本校验、重复保存与重写回退保留历史',t=>{
+ const db=plugin.open(':memory:'),v=db.native,k='native'
+ t.after(()=>db.close())
+ let chat=db.sync(k,{rev:'',start:0,rows:['一']})
+ let a=v.save(k,{rev:chat.rev,version:'',values:nativeValue(),origin:'manual'})
+ assert.equal(v.read('other').current,null)
+ assert.equal(v.version('other',a.current.id),null)
+ assert.throws(()=>v.save(k,{rev:chat.rev,version:'',values:nativeValue(),origin:'manual'}),/conflict/)
+ assert.equal(v.save(k,{rev:chat.rev,version:a.version,values:nativeValue(),origin:'manual'}).version,a.version)
+ assert.equal(v.history(k).length,1)
+ chat=db.sync(k,{rev:chat.rev,start:1,rows:['二']})
+ const values=nativeValue();values.engine_meta.current_location='车站'
+ const b=v.save(k,{rev:chat.rev,version:a.version,values,origin:'baibai'})
+ const oldRev=chat.rev
+ chat=db.sync(k,{rev:chat.rev,start:1,rows:['改写二']})
+ assert.equal(v.read(k).current.id,a.current.id)
+ assert.equal(v.history(k)[0].active,0)
+ assert.equal(v.version(k,b.current.id).values.engine_meta.current_location,'车站')
+ assert.throws(()=>v.save(k,{rev:oldRev,version:b.version,values,origin:'manual'}),/conflict/)
+ db.sync(k,{rev:chat.rev,start:0,rows:[]})
+ assert.equal(v.read(k).current,null)
+ assert.equal(v.history(k).length,2)
+})
+test('原生变量拒绝危险键、错误数值、过大对象，失败保留当前版本',t=>{
+ const db=plugin.open(':memory:'),k='validation'
+ t.after(()=>db.close())
+ const {rev}=db.sync(k,{rev:'',start:0,rows:['一']})
+ const good=db.native.save(k,{rev,version:'',values:nativeValue(),origin:'manual'})
+ const bad=[null,[],{},JSON.parse('{"engine_meta":{},"global_rules":{},"protagonist":{},"characters":{},"__proto__":{}}')]
+ for(const patch of [v=>v.characters.lin.affection_system.affection_score=101,v=>v.protagonist.inventory=[{count:-1}],v=>v.engine_meta.note='x'.repeat(8001),v=>v.global_rules.affection_score_range=[100,0]]){
+  const value=nativeValue();patch(value);bad.push(value)
+ }
+ for(const values of bad)assert.throws(()=>db.native.save(k,{rev,version:good.version,values,origin:'manual'}),/invalid native variables/)
+ assert.equal(db.native.read(k).version,good.version)
+ assert.equal(db.native.history(k).length,1)
+})
+test('原生变量重启恢复与历史分页',t=>{
+ const file=require('node:os').tmpdir()+'/'+require('node:crypto').randomUUID()+'.sqlite'
+ let db=plugin.open(file)
+ t.after(()=>{db.close();require('fs').unlinkSync(file)})
+ const {rev}=db.sync('n',{rev:'',start:0,rows:['原文']})
+ let version=''
+ for(let i=0;i<23;i++){
+  const values=nativeValue();values.engine_meta.current_location=String(i)
+  version=db.native.save('n',{rev,version,values,origin:'manual'}).version
+ }
+ db.close();db=plugin.open(file)
+ assert.equal(db.native.read('n').current.values.engine_meta.current_location,'22')
+ assert.equal(db.native.history('n').length,21)
+ assert.equal(db.native.history('n',20).length,3)
+})
+
+test('重启拒绝旧版在途提取结果，单楼超预算仍完整读取',t=>{
+ const file=require('node:os').tmpdir()+'/'+require('node:crypto').randomUUID()+'.sqlite'
+ let db=plugin.open(file)
+ t.after(()=>{db.close();require('fs').unlinkSync(file)})
+ db.save('x',{mode:'st',auto:true,interval:1})
+ db.sync('x',{rev:'',start:0,rows:['文'.repeat(65530)+'结局','后续']})
+ const old=db.memory.claim('x')
+ assert.equal(old.rows.length,1)
+ assert.equal(old.rows[0].raw.length,65532)
+ db.close();db=plugin.open(file)
+ assert.equal(db.memory.finish('x',old.token,'[]'),false)
+ assert.equal(db.memory.cursor('x').pos,0)
+ assert.ok(db.memory.claim('x'))
 })

@@ -1,7 +1,7 @@
 const fs=require('node:fs')
 const {join}=require('node:path')
 const files={}
-for(const [dir,names] of Object.entries({client:['client.js','manifest.json'],server:['index.cjs']})){
+for(const [dir,names] of Object.entries({client:['client.js','manifest.json'],server:['index.cjs','native.cjs']})){
  files[dir]=Object.fromEntries(names.map(n=>[n,fs.readFileSync(join(__dirname,dir==='client'?'.':dir,n),'utf8')]))
 }
 const home=require('node:os').homedir()
@@ -76,4 +76,4 @@ try{
  }
  throw error
 }
-console.log(mode==='native'?'后端安装完成，前端交由酒馆管理':mode==='install'?'已安装 ST Memory 0.8.3':'已卸载，保留数据和全局插件开关','备份',backup,'请重启酒馆并刷新页面')
+console.log(mode==='native'?'后端安装完成，前端交由酒馆管理':mode==='install'?'已安装 ST Memory 0.9.0':'已卸载，保留数据和全局插件开关','备份',backup,'请重启酒馆并刷新页面')

@@ -27,12 +27,25 @@ require('node:test')('panel and upgrade',async t=>{
  assert.equal((await call('save',{...opts,mode:'st',auto:true})).options.mode,'st')
  assert.equal((await call('export')).length,5)
  assert.ok((await call('backup')).name)
+ const vars={engine_meta:{current_location:'library'},global_rules:{},protagonist:{},characters:{}}
+ const native=await call('nativeRead')
+ const nativeArgs={rev:native.rev,version:native.version,values:vars,origin:'manual',rows:(await call('export')).reverse().map(x=>x.raw)}
+ assert.equal(await call('nativeSave',{...nativeArgs,rows:['wrong']}),409)
+ const nativeSaved=await call('nativeSave',nativeArgs)
+ assert.equal(nativeSaved.current.values.engine_meta.current_location,'library')
+ assert.equal(await call('nativeSave',nativeArgs),409)
+ assert.equal((await call('nativeRead',{chat:'another'})).current,null)
+ assert.equal(await call('nativeVersion',{chat:'another',id:nativeSaved.current.id}),404)
+ assert.equal((await call('nativeVersion',{id:nativeSaved.current.id})).values.engine_meta.current_location,'library')
+ assert.equal((await call('panel')).backendVersion,'0.9.0')
  const before=await call('audit',{rows:['changed']})
  assert.equal(before.kind,'重写')
  assert.equal(await call('repair',{rev:'stale',rows:['changed']}),409)
  const repaired=await call('repair',{rev:before.rev,rows:['changed']})
  assert.ok(fs.existsSync(home+'/st-memory/backups/'+repaired.backup))
  assert.equal(repaired.n,1)
+ assert.equal((await call('nativeRead')).current,null)
+ assert.equal((await call('nativeRead')).history[0].active,0)
  assert.equal((await call('catalog')).items.length,1)
  const st=home+'/SillyTavern'
  for(const dir of ['/src','/public/scripts'])fs.mkdirSync(st+dir,{recursive:true})
@@ -43,6 +56,8 @@ require('node:test')('panel and upgrade',async t=>{
   console.log(require('child_process').execFileSync(process.execPath,[require.resolve('./install.cjs'),mode],{env:{...process.env,HOME:home,ST_DIR:st}}).toString())
   if(fs.existsSync(home+'/st-memory/native-ui'))assert.equal(fs.existsSync(st+'/public/scripts/extensions/third-party/st-memory'),false)
   assert.equal(fs.existsSync(st+'/plugins/st-memory/index.cjs'),mode!=='uninstall')
+  assert.equal(fs.existsSync(st+'/plugins/st-memory/native.cjs'),mode!=='uninstall')
+  if(mode==='install'){const installed=require(st+'/plugins/st-memory/index.cjs').open(':memory:');assert.equal(installed.native.read('test').current,null);installed.close()}
  }
  assert.equal((await call('panel')).items.at(-1).raw,'changed')
 })
