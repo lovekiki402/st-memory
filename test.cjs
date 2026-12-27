@@ -520,3 +520,19 @@ test('模型从正文识别 NPC 候选，拒绝猜名并在改写后撤销',t=>{
  assert.equal(m.finish(k,batch.token,JSON.stringify([{...item,npcName:'虚构人'}])),false)
  assert.deepEqual(db.npcCandidates(k),[])
 })
+
+test('当前聊天纯文本和 Obsidian 导出不含原文 JSON 或其他聊天',t=>{
+ const db=plugin.open(':memory:')
+ t.after(()=>db.close())
+ const k='a',b='b'
+ db.sync(k,{rev:'',start:0,rows:[JSON.stringify(['NPC',false,0,'原文私密标记'])]})
+ db.sync(b,{rev:'',start:0,rows:['别的聊天']})
+ db.memory.put(k,{category:'重要事件',body:'<details><summary>相遇</summary>林夏**答应**赴约</details>',weight:4})
+ db.memory.put(b,{category:'重要事件',body:'跨聊天秘密',weight:4})
+ const plain=db.textExport(k),md=db.textExport(k,true)
+ assert.match(plain,/相遇[\s\S]*林夏答应赴约/)
+ assert.doesNotMatch(plain,/原文私密标记|跨聊天秘密|<details>|\*\*/)
+ assert.match(md,/^# ST Memory 当前聊天记忆/m)
+ assert.match(md,/^## 重要事件/m)
+ assert.equal(db.memory.browse(k)[0].body.includes('<details>'),true)
+})

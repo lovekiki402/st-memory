@@ -37,7 +37,7 @@ require('node:test')('panel and upgrade',async t=>{
  assert.equal((await call('nativeRead',{chat:'another'})).current,null)
  assert.equal(await call('nativeVersion',{chat:'another',id:nativeSaved.current.id}),404)
  assert.equal((await call('nativeVersion',{id:nativeSaved.current.id})).values.engine_meta.current_location,'library')
- assert.equal((await call('panel')).backendVersion,'0.9.2')
+ assert.equal((await call('panel')).backendVersion,'0.9.3')
  const before=await call('audit',{rows:['changed']})
  assert.equal(before.kind,'重写')
  assert.equal(await call('repair',{rev:'stale',rows:['changed']}),409)

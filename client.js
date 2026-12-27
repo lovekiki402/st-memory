@@ -377,7 +377,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.2</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.3</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
@@ -1269,7 +1269,7 @@ function mount(){
    if(!Number.isInteger(o.keep))el('[data-backlog]').textContent=''
    el('[data-version]').textContent=data.categories?'已提取至第 '+data.processed+' 条'+(data.failures?' · 失败 '+data.failures+' 次':''):'请在 Termux 更新后端并重启酒馆以启用分类记忆'
    el('#stm-api').hidden=!data.categories
-   if(!['0.9.0','0.9.2'].includes(data.backendVersion))el('[data-version]').textContent+=' · 请更新后端至 0.9.0 并重启酒馆'
+   if(!['0.9.0','0.9.3'].includes(data.backendVersion))el('[data-version]').textContent+=' · 请更新后端至 0.9.0 并重启酒馆'
    if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){
@@ -1328,6 +1328,16 @@ function mount(){
    })
    button(tools,'重建索引',()=>load('rebuild'))
    button(tools,'导出聊天',()=>load('export'))
+   for(const [label,markdown] of [['导出纯文本',false],['导出 Obsidian Markdown',true]])button(tools,label,async()=>{
+    try{
+     const result=await memoryAction(chat,'exportText',{markdown})
+     if(chat!==scope(context()))return
+     const url=URL.createObjectURL(new Blob([result.text],{type:'text/plain;charset=utf-8'})),a=document.createElement('a')
+     a.href=url;a.download='st-memory-'+(markdown?'obsidian.md':'plain.txt');a.click()
+     setTimeout(()=>URL.revokeObjectURL(url),5000)
+     status.textContent='已导出当前聊天'+(markdown?' Markdown':'纯文本')
+    }catch(e){status.textContent=e.message}
+   })
    if(data.admin)button(tools,'全库备份',()=>load('backup'))
    el("[data-total]").textContent="· "+data.n+" 条"
    button(el('[data-refresh]'),'刷新',()=>load())

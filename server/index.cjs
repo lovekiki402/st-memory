@@ -391,6 +391,21 @@ function open(file){
  function save(k,value){
   sql('INSERT OR REPLACE INTO prefs VALUES(?,?)').run(k,JSON.stringify(value))
  }
+ function textExport(k,markdown=false){
+  const clean=value=>String(value||'').replace(/<\/?(?:details|summary|p|br)\b[^>]*>/gi,'\n')
+   .replace(/(?:^|\n)\s{0,3}#{1,6}\s*/g,'\n').replace(/\*\*|__/g,'').replace(/\n{3,}/g,'\n\n').trim()
+  const sections=[]
+  const heading=(title,level=1)=>markdown?'#'.repeat(level)+' '+title:title
+  sections.push(heading('ST Memory 当前聊天记忆'))
+  for(const card of sql(`SELECT c.category,c.body,c.layer,c.source,e.reason FROM cards c
+    LEFT JOIN endings e ON e.id=c.id WHERE c.k=? ORDER BY c.id`).iterate(k)){
+   const title=card.category+' · '+card.layer+(card.source===null?'':' · 第 '+(card.source+1)+' 楼')+(card.reason?' · 已闭合':'')
+   sections.push('\n'+heading(title,2)+'\n'+clean(card.body)+(card.reason?'\n结局：'+clean(card.reason):''))
+  }
+  for(const row of sql("SELECT i,note FROM lines WHERE k=? AND note IS NOT NULL AND note!='' ORDER BY i").iterate(k))
+   sections.push('\n'+heading('第 '+(row.i+1)+' 楼 · 手动记忆',2)+'\n'+clean(row.note))
+  return sections.join('\n').trim()+'\n'
+ }
  function list(k,offset=0,limit=20){
   return sql('SELECT i,raw,note FROM lines WHERE k=? ORDER BY i DESC LIMIT ? OFFSET ?').all(k,limit,offset)
  }
@@ -465,7 +480,7 @@ function open(file){
   const kind=!old.rev?'新存档':first<Math.min(old.n,rows.length)?'重写':rows.length<old.n?'回退':rows.length>old.n?'继续聊天':'重新打开旧聊天'
   return {...old,first,total:rows.length,kind}
  }
- return {npcCandidates:k=>sql('SELECT name,min(source) AS source FROM npc_candidates WHERE k=? GROUP BY name ORDER BY source DESC LIMIT 100').all(k),native,catalog,audit,change:k=>sql('SELECT kind,first,stamp FROM chat_changes WHERE k=?').get(k),memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
+ return {textExport,npcCandidates:k=>sql('SELECT name,min(source) AS source FROM npc_candidates WHERE k=? GROUP BY name ORDER BY source DESC LIMIT 100').all(k),native,catalog,audit,change:k=>sql('SELECT kind,first,stamp FROM chat_changes WHERE k=?').get(k),memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
 }
 exports.open=open
 let store,timer,busy=false,idleAfter=0
@@ -610,6 +625,7 @@ exports.init=async router=>{
     if(!store.edit(k,i,text,rev))return res.sendStatus(409)
    }else if(action==='rebuild')store.rebuild(k)
    else if(action==='export')return res.json(store.list(k,0,-1))
+   else if(action==='exportText')return res.json({text:store.textExport(k,req.body.markdown===true)})
    else if(action==='backup'){
     if(!admin)return res.sendStatus(403)
     const folder=join(dir,'..','backups')
@@ -623,7 +639,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),backendVersion:'0.9.2',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),backendVersion:'0.9.3',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))
