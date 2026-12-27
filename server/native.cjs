@@ -58,21 +58,69 @@ exports.open=(db,sql,transaction,state)=>{
   const before=read(k).current
   if(before&&before.floor>floor)return
   const values=before?.values||{engine_meta:{system_name:'ST_Memory_Native',version:'1.0'},global_rules:{},protagonist:{},characters:{}}
-  const known=new Set(Object.values(values.characters).map(x=>x?.name))
+  const byName=new Map()
+  for(const [id,person] of Object.entries(values.characters))if(person?.name){
+   if(byName.has(person.name))byName.set(person.name,null)
+   else byName.set(person.name,id)
+  }
   let changed=false
-  for(const name of candidates){
-   if(known.has(name))continue
-   const id='npc_'+Array.from(name).map(c=>c.codePointAt(0).toString(16)).join('_')
-   if(values.characters[id])continue
-   values.characters[id]={name,identity:'',current_location:'',current_state:'',affection_system:{},cognitive_boundary:{known_facts:[],unknown_secrets:[],held_secrets:[]},pending_plans:[]}
-   known.add(name);changed=true
+  for(const {name,body,source} of candidates){
+   let id=byName.get(name)
+   if(id===null)continue
+   if(!id){
+    id='npc_'+Array.from(name).map(c=>c.codePointAt(0).toString(16)).join('_')
+    if(values.characters[id])continue
+    values.characters[id]={name,identity:'',current_location:'',current_state:'',affection_system:{},cognitive_boundary:{known_facts:[],unknown_secrets:[],held_secrets:[]},pending_plans:[]}
+    byName.set(name,id);changed=true
+   }
+   const person=values.characters[id]
+   const facts=Array.isArray(person.observed_facts)?person.observed_facts:[]
+   if(!facts.some(x=>x.source===source&&x.text===body)){
+    person.observed_facts=[...facts,{source,text:body}].slice(-20)
+    changed=true
+   }
   }
   if(!changed)return
-  const json=validate(values)
+  let json
+  try{json=validate(values)}catch{return}
   sql('INSERT INTO native_versions(k,version,floor,stamp,origin,json,active) VALUES(?,?,?,?,?,?,1)')
    .run(k,randomUUID(),floor,Date.now(),'auto-npc',json)
  }
- return {read,save,addCandidates,
+ function applyBond(k,raw,floor){
+  if(!raw.includes('bond'))return
+  let message
+  try{const row=JSON.parse(raw);if(!Array.isArray(row)||row[1]!==false||typeof row[3]!=='string')return;message=row[3]}catch{return}
+  const block=message.match(/<details\s+class=["']bond["'][^>]*>([\s\S]*?)<\/details>/i)?.[1]
+  if(!block)return
+  const pattern=/\*\*([^*\n]{1,80})\*\*\s*当前：`(\d{1,3}(?:\.\d{1,2})?)`\s*｜\s*本次：`([+\-±]\d{1,3}(?:\.\d{1,2})?)`\s*\n>\s*因果：([^\n]{1,600})/gu
+  const before=read(k).current
+  const values=before?.values||{engine_meta:{system_name:'ST_Memory_Native',version:'1.0'},global_rules:{affection_score_range:[0,100],max_increase_per_turn:0.3},protagonist:{},characters:{}}
+  if(before&&before.floor>floor)return
+  let changed=false
+  for(const match of block.matchAll(pattern)){
+   const name=match[1].trim(),score=Number(match[2]),delta=Number(match[3].replace('±','')),reason=match[4].trim()
+   if(!name||score<0||score>100||!Number.isFinite(score)||!Number.isFinite(delta)||delta>0.3||!reason)continue
+   const entries=Object.entries(values.characters).filter(([,p])=>p?.name===name)
+   if(entries.length>1)continue
+   const id=entries[0]?.[0]||'npc_'+Array.from(name).map(c=>c.codePointAt(0).toString(16)).join('_')
+   if(!entries.length&&values.characters[id])continue
+   const person=entries[0]?.[1]||{name,identity:'',current_location:'',current_state:'',affection_system:{},cognitive_boundary:{known_facts:[],unknown_secrets:[],held_secrets:[]},pending_plans:[]}
+   const prior=person.affection_system?.affection_score
+   const staleZero=prior===0&&['有好感','深爱/迷恋'].includes(person.affection_system?.inner_favor)
+   if(Number.isFinite(prior)&&!staleZero&&Math.abs(prior+delta-score)>0.011)continue
+   if(!Number.isFinite(prior)&&delta>0.3)continue
+   if(prior===score)continue
+   person.affection_system={...person.affection_system,affection_score:score,last_delta:match[3],last_change_reason:reason,
+    recent_causal_scale:[...(person.affection_system?.recent_causal_scale||[]),{time:values.engine_meta.current_anchor_time||'',change:(staleZero?'未校准':prior??'未知')+' -> '+score,reason}].slice(-3)}
+   values.characters[id]=person;changed=true
+  }
+  if(!changed)return
+  let json
+  try{json=validate(values)}catch{return}
+  sql('INSERT INTO native_versions(k,version,floor,stamp,origin,json,active) VALUES(?,?,?,?,?,?,1)')
+   .run(k,randomUUID(),floor,Date.now(),'relationship',json)
+ }
+ return {read,save,addCandidates,applyBond,
   version:(k,id)=>{
    const row=sql('SELECT json,floor,active FROM native_versions WHERE k=? AND id=?').get(k,id)
    return row?{values:JSON.parse(row.json),floor:row.floor,active:row.active}:null

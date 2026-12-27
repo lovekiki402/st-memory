@@ -517,6 +517,7 @@ test('模型从正文识别 NPC 候选，拒绝猜名并在改写后撤销',t=>{
  assert.deepEqual(db.npcCandidates(k).map(x=>x.name),['沈清禾'])
  assert.equal(db.native.read(k).current.values.characters.npc_6c88_6e05_79be.name,'沈清禾')
  assert.equal(db.native.read(k).current.origin,'auto-npc')
+ assert.deepEqual(db.native.read(k).current.values.characters.npc_6c88_6e05_79be.observed_facts.map(x=>x.source),[0])
  chat=db.sync(k,{rev:chat.rev,start:0,rows:['["旁白",false,0,"新场景"]','["NPC",false,0,"她停下"]']})
  assert.deepEqual(db.npcCandidates(k),[])
  assert.equal(db.native.read(k).current,null)
@@ -554,4 +555,96 @@ test('柏宝书数值零与积极评价矛盾时不注入误导数值',()=>{
  data=env.readBook(c,'zhou',true)
  assert.equal(data.people[0].score,50)
  assert.match(data.values['人物 · 周景行 · 好感'],/^50/)
+})
+
+test('自动提取单楼即领取，末尾 roll 撤销后重新领取',t=>{
+ const db=plugin.open(':memory:'),k='single',m=db.memory
+ t.after(()=>db.close())
+ db.save(k,{mode:'st',auto:true,interval:5})
+ let s=db.sync(k,{rev:'',start:0,rows:['沈清禾到场']})
+ let batch=m.claim(k)
+ assert.equal(batch.rows.length,1)
+ assert.equal(m.finish(k,batch.token,JSON.stringify([{category:'场景记忆',layer:'摘要',body:'沈清禾到场',weight:3,source:0}])) ,true)
+ assert.equal(m.cursor(k).pos,1)
+ s=db.sync(k,{rev:s.rev,start:0,rows:['沈清禾离场']})
+ assert.equal(m.cursor(k).pos,0)
+ batch=m.claim(k)
+ assert.equal(batch.rows[0].raw,'沈清禾离场')
+ assert.equal(m.finish(k,batch.token,'[]'),true)
+})
+
+test('后台 API 单条积压即可进入自动队列',t=>{
+ const db=plugin.open(':memory:'),k='auto-api'
+ t.after(()=>db.close())
+ db.save(k,{mode:'api',auto:true,interval:5})
+ db.sync(k,{rev:'',start:0,rows:['一条新消息']})
+ assert.equal(db.next(),k)
+})
+test('生成结束自动记录最新楼层并重新排队',async t=>{
+ const db=plugin.open(':memory:'),k=JSON.stringify(['me','["a","x"]'])
+ t.after(()=>db.close())
+ db.save(k,{mode:'st',auto:true,interval:5})
+ const handlers={}
+ const c={characters:[{avatar:'a'}],characterId:0,chatId:'x',chat:[{name:'NPC',is_user:false,mes:'旧楼'}],eventSource:{on:(name,fn)=>(handlers[name]??=[]).push(fn)},eventTypes:{GENERATION_ENDED:'ended'},getRequestHeaders:()=>({}),setExtensionPrompt(){},getTokenCountAsync:async()=>1}
+ db.sync(k,{rev:'',start:0,rows:[JSON.stringify(['NPC',false,undefined,'旧楼'])]})
+ const env={SillyTavern:{getContext:()=>c},AbortSignal,TextEncoder,console,setTimeout:(fn,ms)=>ms===250?setTimeout(fn,ms):0,clearTimeout,fetch:async(_url,opts)=>{
+  const body=JSON.parse(opts.body)
+  const data=body.action==='autoStatus'?{...db.state(k),auto:true,mode:'st',processed:0}:body.action==='audit'?db.audit(k,body.rows):body.rows?db.sync(k,body):db.state(k)
+  return {ok:!!data,status:data?200:409,json:async()=>data}
+ }}
+ require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
+ c.chat.push({name:'NPC',is_user:false,mes:'生成的新楼'})
+ handlers.ended[0]()
+ await new Promise(resolve=>setTimeout(resolve,350))
+ assert.equal(db.state(k).n,2)
+ assert.match(db.list(k,0,1)[0].raw,/生成的新楼/)
+})
+
+test('同一 NPC 每批新增有来源的观察事实，roll 回退旧版本',t=>{
+ const db=plugin.open(':memory:'),k='facts',m=db.memory
+ t.after(()=>db.close())
+ db.save(k,{mode:'st',auto:true,interval:1})
+ let chat=db.sync(k,{rev:'',start:0,rows:['沈清禾在书房']})
+ const item=(source,body)=>({category:'人物档案',body,npcName:'沈清禾',source,weight:4})
+ let batch=m.claim(k)
+ assert.equal(m.finish(k,batch.token,JSON.stringify([item(0,'沈清禾在书房')])),true)
+ chat=db.sync(k,{rev:chat.rev,start:1,rows:['沈清禾去了车站']})
+ batch=m.claim(k)
+ assert.equal(m.finish(k,batch.token,JSON.stringify([item(1,'沈清禾去了车站')])),true)
+ let facts=db.native.read(k).current.values.characters.npc_6c88_6e05_79be.observed_facts
+ assert.deepEqual(facts.map(x=>x.source),[0,1])
+ chat=db.sync(k,{rev:chat.rev,start:1,rows:['沈清禾留在书房']})
+ facts=db.native.read(k).current.values.characters.npc_6c88_6e05_79be.observed_facts
+ assert.deepEqual(facts.map(x=>x.source),[0])
+ batch=m.claim(k)
+ assert.equal(m.finish(k,batch.token,JSON.stringify([item(1,'沈清禾留在书房')])),true)
+ facts=db.native.read(k).current.values.characters.npc_6c88_6e05_79be.observed_facts
+ assert.deepEqual(facts.map(x=>x.text),['沈清禾在书房','沈清禾留在书房'])
+})
+
+test('关系演化按人物读取明确分数，拒绝跳分并随 roll 回退',t=>{
+ const db=plugin.open(':memory:'),k='bond'
+ t.after(()=>db.close())
+ const bond=(score,delta)=>JSON.stringify(['Npc',false,0,`正文\n<details class="bond">\n🔸情意值\n**周景行** 当前：\`${score}\`｜本次：\`${delta}\`\n> 因果：本轮明确互动\n</details>`])
+ let s=db.sync(k,{rev:'',start:0,rows:[bond('35.00','+0.00')]})
+ assert.equal(db.native.read(k).current.values.characters.npc_5468_666f_884c.affection_system.affection_score,35)
+ s=db.sync(k,{rev:s.rev,start:1,rows:[bond('35.20','+0.20')]})
+ assert.equal(db.native.read(k).current.values.characters.npc_5468_666f_884c.affection_system.affection_score,35.2)
+ s=db.sync(k,{rev:s.rev,start:2,rows:[bond('70.00','+0.20')]})
+ assert.equal(db.native.read(k).current.values.characters.npc_5468_666f_884c.affection_system.affection_score,35.2)
+ s=db.sync(k,{rev:s.rev,start:1,rows:[bond('35.10','+0.10'),bond('70.00','+0.20')]})
+ assert.equal(db.native.read(k).current.values.characters.npc_5468_666f_884c.affection_system.affection_score,35.1)
+})
+
+test('柏宝书零分与积极评价矛盾时用明确关系演化数值校准',t=>{
+ const db=plugin.open(':memory:'),k='calibrate'
+ t.after(()=>db.close())
+ const start=db.sync(k,{rev:'',start:0,rows:['起点']})
+ const values={engine_meta:{system_name:'Baibaoshu_Memory_Engine_Vars',version:'2.0'},global_rules:{affection_score_range:[0,100],max_increase_per_turn:0.3},protagonist:{},characters:{'周景行':{name:'周景行',affection_system:{affection_score:0,inner_favor:'有好感'}}}}
+ db.native.save(k,{rev:start.rev,version:'',values,origin:'baibai'})
+ const raw=JSON.stringify(['Npc',false,0,'<details class="bond">\n**周景行** 当前：`35.20`｜本次：`+0.20`\n> 因果：明确对话\n</details>'])
+ db.sync(k,{rev:start.rev,start:1,rows:[raw]})
+ const role=db.native.read(k).current.values.characters['周景行']
+ assert.equal(role.affection_system.affection_score,35.2)
+ assert.match(role.affection_system.recent_causal_scale[0].change,/未校准/)
 })

@@ -59,7 +59,7 @@ function queueIdle(chat,left=3){
  idleTimer=setTimeout(async()=>{
   if(generating||extracting||job||scope(context())!==chat)return
   try{
-   if(await follow(chat)&&left>1)queueIdle(chat,left-1)
+   if(await follow(chat))queueIdle(chat)
   }catch(e){
    console.warn('ST Memory',e.message)
    if(left>1&&scope(context())===chat)queueIdle(chat,left-1)
@@ -271,13 +271,32 @@ async function follow(chat,force=false,range){
  }finally{extracting=false}
 }
 if(eventTypes.GENERATION_ENDED)eventSource.on(eventTypes.GENERATION_ENDED,()=>{
- if(apiChat){
-  memoryAction(apiChat,'idle').catch(()=>{})
-  apiChat=null
- }
- const chat=pendingChat
- pendingChat=null
- if(chat&&!job&&!extracting)queueIdle(chat)
+ if(apiChat){memoryAction(apiChat,'idle').catch(()=>{});apiChat=null}
+ const chat=scope(context())
+ if(!chat||job)return
+ setTimeout(async()=>{
+  if(scope(context())!==chat||job)return
+  try{
+   const cfg=await memoryAction(chat,'autoStatus')
+   if(!cfg.auto||cfg.mode==='local'||scope(context())!==chat)return
+   const c=context(),total=c.chat.length
+   if(total<cfg.n||total-cfg.n>batchSize)return
+   let first=cfg.n
+   if(dirtyFrom<cfg.n||verifiedChat!==chat){
+    const check=await memoryAction(chat,'audit',{rows:c.chat.map(encode)})
+    if(scope(context())!==chat)return
+    if(['重写','回退'].includes(check.kind)&&!(check.kind==='重写'&&check.first>=Math.max(0,cfg.n-batchSize)))return
+    first=Math.min(first,check.first)
+   }
+   if(first<total){
+    const result=await memoryAction(chat,undefined,{rev:cfg.rev,start:first,rows:c.chat.slice(first).map(encode),query:'',importOnly:true})
+    if(scope(context())!==chat)return
+    saved={chat,rev:result.rev,n:result.n}
+    verifiedChat=chat;dirtyFrom=Infinity
+   }
+   if(cfg.mode==='st')queueIdle(chat)
+  }catch(e){console.warn('ST Memory: 生成后记录跳过',e.message)}
+ },250)
 })
 globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
  pendingChat=null
@@ -382,9 +401,9 @@ function mount(){
 
  const root=document.createElement('div')
  root.id='stm-panel'
- root.innerHTML=`<div class="stm-title">长期记忆</div>
+ root.innerHTML=`<div class="stm-head"><div class="stm-title">长期记忆</div></div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.7</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.8</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
@@ -515,7 +534,7 @@ function mount(){
  launch.type='button'
  launch.textContent='记忆'
  launch.id='stm-launch'
- launch.style.cssText='position:fixed;right:8px;bottom:24%;z-index:2147483646;padding:10px;border-radius:18px;background:#254744;color:white;border:1px solid #80bbb1;font-size:15px;cursor:pointer'
+ launch.style.cssText='position:fixed;right:8px;bottom:24%;z-index:2147483646;width:62px;height:62px;border-radius:50%;background:#254744;color:white;border:1px solid #80bbb1;font:12px/1.3 system-ui;white-space:pre-line;cursor:pointer;touch-action:none;box-shadow:0 4px 16px #0005'
  const dialog=document.createElement('dialog')
  dialog.id='stm-dialog'
  dialog.setAttribute('aria-label','长期记忆')
@@ -548,8 +567,9 @@ function mount(){
  #stm-dialog summary::-webkit-details-marker{display:none}
  #stm-dialog details>summary::after{content:'＋';float:right;color:#77523b;font-weight:bold}
  #stm-dialog details[open]>summary::after{content:'−'}
- #stm-panel>.stm-title{font:bold 24px/1.5 serif;padding:3px 0;pointer-events:none}
- #stm-panel>.stm-title::before{content:'✦';margin-right:9px;color:#ad6036}
+ #stm-panel>.stm-head{position:sticky;top:-18px;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:12px;margin:-18px -18px 12px;padding:18px;background:#faf5eb;border-bottom:1px solid #dbceb8}
+ #stm-panel>.stm-head .stm-title{font:bold 24px/1.5 serif;padding:3px 0;pointer-events:none}
+ #stm-panel>.stm-head .stm-title::before{content:'✦';margin-right:9px;color:#ad6036}
  #stm-dialog .stm-meta,#stm-dialog .stm-row,#stm-dialog label:has(input[type=checkbox]){display:flex;align-items:center;justify-content:space-between;gap:8px}
  #stm-dialog .stm-meta{margin:8px 0 16px;flex-wrap:wrap;font-size:14px}
  #stm-dialog [role=status]{color:#285844!important;font-weight:600}
@@ -580,10 +600,26 @@ function mount(){
  close.className='stm-close'
  close.style.cssText='width:auto;margin-left:auto'
  close.onclick=()=>dialog.close()
- dialog.append(close)
+ root.querySelector('.stm-head').append(close)
  dialog.append(root)
  document.body.append(launch,dialog)
+ let movedBall=false,dragBall
+ launch.addEventListener('pointerdown',event=>{
+  dragBall={x:event.clientX,y:event.clientY,left:launch.getBoundingClientRect().left,top:launch.getBoundingClientRect().top}
+  movedBall=false;launch.setPointerCapture(event.pointerId)
+ })
+ launch.addEventListener('pointermove',event=>{
+  if(!dragBall)return
+  const dx=event.clientX-dragBall.x,dy=event.clientY-dragBall.y
+  if(Math.abs(dx)+Math.abs(dy)<8&&!movedBall)return
+  movedBall=true
+  launch.style.left=Math.max(0,Math.min(window.innerWidth-launch.offsetWidth,dragBall.left+dx))+'px'
+  launch.style.top=Math.max(0,Math.min(window.innerHeight-launch.offsetHeight,dragBall.top+dy))+'px'
+  launch.style.right='auto';launch.style.bottom='auto'
+ })
+ launch.addEventListener('pointerup',()=>{dragBall=null})
  launch.onclick=()=>{
+  if(movedBall){movedBall=false;return}
   if(dialog.open)return
   if(!dialog.isConnected)document.body.append(dialog)
   dialog.scrollTop=0
@@ -613,7 +649,7 @@ function mount(){
   nativeBox.value=data.current?JSON.stringify(data.current.values,null,2):''
   nativeDirty=false
   changed.delete(nativeBox)
-  nativeStatus.textContent=data.current?'已保存 · 第 '+(data.current.floor+1)+' 楼 · '+new Date(data.current.stamp).toLocaleString():'当前无有效变量；可填入模板或导入柏宝书快照'
+  nativeStatus.textContent=data.current?'已保存 · 第 '+(data.current.floor+1)+' 楼 · '+({relationship:'关系演化', 'auto-npc':'人物提取',manual:'手动',baibai:'柏宝书导入'}[data.current.origin]||data.current.origin)+' · '+new Date(data.current.stamp).toLocaleString():'当前无有效变量；可填入模板或导入柏宝书快照'
   const candidates=el('[data-native-npcs]')
   candidates.replaceChildren()
   for(const npc of data.npcCandidates||[]){
@@ -813,7 +849,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.7 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.8 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
@@ -1148,13 +1184,14 @@ function mount(){
   const total=context().chat?.length||0
   const n=job?.n??snapshot?.n??0
   const ratio=total?Math.min(1,n/total):0
+  launch.textContent='记忆\n'+n+'/'+total
   history.hidden=!snapshot||!total
   el('progress').max=1
   el('progress').value=ratio
   el('[data-percent]').textContent=Math.floor(ratio*100)+'%'
   el('[data-progress]').textContent='已记录 '+n+' / '+total+' 条 · 剩余 '+Math.max(0,total-n)+' 条'
-  const blocked=snapshot?.options.record===false?'请开启自动记录并保存':snapshot?.options.auto?'请关闭自动摘要并保存，避免批量调用模型':''
-  el('[data-message]').textContent=job?(job.stop?'本批完成后暂停':'正在导入，可关闭面板。请保持当前聊天页面打开。'):blocked||notice||(n===total?'已记录全部消息':'仅在本地建立索引，不调用摘要模型。')
+  const blocked=snapshot?.options.record===false?'请开启自动记录并保存':''
+  el('[data-message]').textContent=job?(job.stop?'本批完成后暂停':'正在导入，可关闭面板。请保持当前聊天页面打开。'):blocked||notice||(snapshot?.options.auto&&snapshot.options.mode!=='local'?'原文记录后自动提取；模型任务按批次依次运行。':n===total?'已记录全部消息':'仅在本地建立索引，不调用摘要模型。')
   control.disabled=job?job.stop:!!blocked
   control.textContent=job?'暂停':!n?'开始导入':n>=total?'核对历史':'继续导入'
  }
@@ -1182,7 +1219,7 @@ function mount(){
    for(let offset=0;offset<task.n&&!task.stop;offset+=20){
     const data=await request({action:'panel',offset})
     if(!active()||task.stop)break
-    if(data.rev!==task.rev||data.options.auto||data.options.record===false)throw Error('设置或记录已变化，请刷新')
+    if(data.rev!==task.rev||data.options.record===false)throw Error('设置或记录已变化，请刷新')
     if(data.items.some(row=>encode(context().chat[row.i])!==row.raw)){
      const rows=context().chat.map(encode)
      const check=await request({action:'audit',rows})
@@ -1221,6 +1258,7 @@ function mount(){
     if(snapshot)snapshot.n=task.n
     progress()
     if(dialog.open)await load()
+    if(!task.stop&&scope(context())===chat&&snapshot?.options.mode==='st'&&snapshot.options.auto)queueIdle(chat)
    }
   }
  }
@@ -1272,6 +1310,7 @@ function mount(){
 
    el('[data-perf]').hidden=!Number.isInteger(o.keep)
    const total=context().chat?.length||0
+   launch.title='原文 '+data.n+'/'+total+' · 分类提取 '+data.processed+'/'+data.n
    el('[data-backlog]').textContent='共 '+total+' 条 · 已提取 '+data.processed+' 条 · 待提取 '+Math.max(0,total-data.processed)+' 条'
    el('[data-backlog]').textContent+=data.digests?' · '+['摘要','章节','阶段'].map((name,i)=>name+' '+(data.digests.find(x=>x.level===i+1)?.n||0)).join(' / '):' · 请更新后端至 0.6.0'
    field('trim').checked=!!o.trim
@@ -1290,8 +1329,8 @@ function mount(){
    el('[data-version]').textContent=data.categories?'已提取至第 '+data.processed+' 条'+(data.failures?' · 失败 '+data.failures+' 次':''):'请在 Termux 更新后端并重启酒馆以启用分类记忆'
    el('#stm-api').hidden=!data.categories
    const backend=/^(\d+)\.(\d+)\.(\d+)$/.exec(data.backendVersion||'')
-   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<903)
-    el('[data-version]').textContent+=' · 请更新后端至 0.9.3 并重启酒馆'
+   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<908)
+    el('[data-version]').textContent+=' · 请更新后端至 0.9.8 并重启酒馆'
    if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){
@@ -1301,10 +1340,11 @@ function mount(){
     for(const name of ['mode','interval','output','budget','prompt'])field(name).value=o[name]
     for(const name of ['keywords','weighted'])field(name).checked=o[name]
     field('mode').querySelector('[value=api]').disabled=!data.admin
-    field('mode').onchange=()=>{
+    field('mode').onchange=event=>{
      el('[data-endpoint]').hidden=field('mode').value!=='api'
      field('auto').disabled=field('mode').value==='local'
      if(field('auto').disabled)field('auto').checked=false
+     else if(event)field('auto').checked=true
     }
     field('mode').onchange()
     if(library.open)browseCards()

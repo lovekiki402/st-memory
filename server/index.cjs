@@ -188,7 +188,7 @@ function cards(db,sql,transaction,state,prefs,native){
   if(cfg.mode==='local'||until>Date.now())return null
   if(range!==undefined&&(!force||!Array.isArray(range)||range.length!==2||!range.every(Number.isSafeInteger)||
     range[0]<0||range[1]>n||range[1]<=range[0]||range[1]-range[0]>20))return null
-  if(!range&&(pos>=n||!force&&(!cfg.auto||fail>=3||n-pos<cfg.interval*2)))return null
+  if(!range&&(pos>=n||!force&&(!cfg.auto||fail>=3||n-pos<1)))return null
   let [first,stop]=range||[pos,Math.min(n,pos+cfg.interval*2)]
   let rows=sql('SELECT i,raw FROM lines WHERE k=? AND i>=? AND i<? ORDER BY i').all(k,first,stop)
   if(rows.length!==stop-first)return null
@@ -252,7 +252,7 @@ function cards(db,sql,transaction,state,prefs,native){
       const raw=sql('SELECT raw FROM lines WHERE k=? AND i=?').get(k,item.source)?.raw
       if(typeof name!=='string'||!name.trim()||name.length>80||!raw?.includes(name.trim()))throw Error()
       sql('INSERT OR IGNORE INTO npc_candidates VALUES(?,?,?)').run(k,name.trim(),item.source)
-      if(!repeat)names.push(name.trim())
+      if(!repeat)names.push({name:name.trim(),body:item.body.trim(),source:item.source})
      }
      const id=put(k,item,false,end-1)
      if(id&&!summarized&&item.layer==='摘要'&&item.category!=='秘密记忆'){
@@ -350,6 +350,7 @@ function open(file){
     const raw=rows[i-start]
     add.run(k,i,raw)
     index(k,i,raw)
+    native.applyBond(k,raw,i)
    }
    sql('INSERT OR REPLACE INTO chat_changes VALUES(?,?,?,?)').run(k,kind,first,Date.now())
    const next=randomUUID()
@@ -480,7 +481,7 @@ function open(file){
   const kind=!old.rev?'新存档':first<Math.min(old.n,rows.length)?'重写':rows.length<old.n?'回退':rows.length>old.n?'继续聊天':'重新打开旧聊天'
   return {...old,first,total:rows.length,kind}
  }
- return {textExport,npcCandidates:k=>sql('SELECT name,min(source) AS source FROM npc_candidates WHERE k=? GROUP BY name ORDER BY source DESC LIMIT 100').all(k),native,catalog,audit,change:k=>sql('SELECT kind,first,stamp FROM chat_changes WHERE k=?').get(k),memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
+ return {textExport,npcCandidates:k=>sql('SELECT name,min(source) AS source FROM npc_candidates WHERE k=? GROUP BY name ORDER BY source DESC LIMIT 100').all(k),native,catalog,audit,change:k=>sql('SELECT kind,first,stamp FROM chat_changes WHERE k=?').get(k),memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=1) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
 }
 exports.open=open
 let store,timer,busy=false,idleAfter=0
@@ -501,6 +502,7 @@ exports.init=async router=>{
    if(!Number.isSafeInteger(offset)||offset<0)return res.sendStatus(400)
    const admin=!!req.user.profile.admin
    const m=store.memory
+   if(action==='autoStatus')return res.json({...store.state(k),auto:cfg.auto===true,mode:cfg.mode||'local',processed:m.cursor(k).pos})
    if(action==='nativeRead')return res.json({...store.native.read(k),...store.state(k),history:store.native.history(k,offset),npcCandidates:store.npcCandidates(k)})
    if(action==='nativeVersion'){
     if(!Number.isSafeInteger(req.body.id))return res.sendStatus(400)
@@ -639,7 +641,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),backendVersion:'0.9.3',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),backendVersion:'0.9.8',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))
@@ -653,7 +655,7 @@ exports.init=async router=>{
   const recall=req.body.importOnly===true?{}:store.recall(k,query)
   if(req.body.rangeTrim!==true)recall.trim=false
   res.json({...result,...recall,background:cfg.mode==='api'&&cfg.auto,lookupMs:performance.now()-recallStart,syncMs:recallStart-started,
-   follow:cfg.mode==='st'&&cfg.auto&&result.n-store.memory.cursor(k).pos>=2*cfg.interval})
+   follow:cfg.mode==='st'&&cfg.auto&&result.n-store.memory.cursor(k).pos>=1})
    }catch(e){res.sendStatus(e.message==='range too large'?413:500)}
  })
  async function extract({url,model,key},batch){

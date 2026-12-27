@@ -23,9 +23,22 @@ with sync_playwright() as p:
  }''')
  page.add_script_tag(path=str(root/'client.js'))
  page.evaluate("async()=>memoryAction(scope(c),undefined,{rev:'',start:0,rows:c.chat.map(encode),query:''})")
+ ball=page.locator('#stm-launch')
+ before=ball.bounding_box()
+ page.mouse.move(before['x']+20,before['y']+20)
+ page.mouse.down()
+ page.mouse.move(before['x']-35,before['y']-35,steps=5)
+ page.mouse.up()
+ after=ball.bounding_box()
+ assert after['x']<before['x'] and after['y']<before['y']
  page.locator('#stm-launch').click()
  page.wait_for_function("!document.querySelector('fieldset').disabled")
  assert '请更新后端' not in page.locator('[data-version]').text_content()
+ head=page.locator('.stm-head')
+ top=head.bounding_box()['y']
+ page.locator('#stm-dialog').evaluate('(e)=>e.scrollTop=e.scrollHeight')
+ assert abs(head.bounding_box()['y']-top)<3
+ page.locator('#stm-dialog').evaluate('(e)=>e.scrollTop=0')
  page.locator('[data-native]>summary').click()
  page.wait_for_function("document.querySelector('[data-native-status]').textContent.includes('当前无有效变量')")
  page.locator('[data-native-template]').click()
@@ -65,6 +78,11 @@ with sync_playwright() as p:
  page.locator('#stm-launch').click()
  page.wait_for_function("!document.querySelector('fieldset').disabled")
  assert '请更新后端' not in page.locator('[data-version]').text_content()
+ head=page.locator('.stm-head')
+ top=head.bounding_box()['y']
+ page.locator('#stm-dialog').evaluate('(e)=>e.scrollTop=e.scrollHeight')
+ assert abs(head.bounding_box()['y']-top)<3
+ page.locator('#stm-dialog').evaluate('(e)=>e.scrollTop=0')
  page.locator('[data-book]>summary').click()
  page.wait_for_function("document.querySelector('[data-book-values]').textContent.includes('车站')")
  # Switch while native state is loaded: no data from previous chat remains.
