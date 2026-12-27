@@ -4,6 +4,7 @@ const files={}
 for(const [dir,names] of Object.entries({client:['client.js','manifest.json'],server:['index.cjs','native.cjs']})){
  files[dir]=Object.fromEntries(names.map(n=>[n,fs.readFileSync(join(__dirname,dir==='client'?'.':dir,n),'utf8')]))
 }
+const version=JSON.parse(files.client['manifest.json']).version
 const home=require('node:os').homedir()
 const {DatabaseSync}=require('node:sqlite')
 process.umask(0o077)
@@ -22,7 +23,7 @@ const enabled=/^enableServerPlugins:[ \t]*true\b/m
 const off=/^enableServerPlugins:[ \t]*false\b/m
 const compatible=read(join(st,'src/plugin-loader.js')).includes('index.cjs')&&read(join(st,'public/scripts/extensions.js')).includes('generate_interceptor')
 if(mode==='check'){
- console.log('接口特征',compatible,'服务端开关',enabled.test(original))
+ console.log('ST Memory 源码版本',version,'接口特征',compatible,'服务端开关',enabled.test(original))
  for(const [part,dest] of Object.entries(paths)){
   for(const [name,body] of Object.entries(files[part])){
    const p=join(dest,name)
@@ -76,4 +77,4 @@ try{
  }
  throw error
 }
-console.log(mode==='native'?'后端安装完成，前端交由酒馆管理':mode==='install'?'已安装 ST Memory 0.9.0':'已卸载，保留数据和全局插件开关','备份',backup,'请重启酒馆并刷新页面')
+console.log(mode==='native'?'后端安装完成 ST Memory '+version+'，前端交由酒馆管理':mode==='install'?'已安装 ST Memory '+version:'已卸载，保留数据和全局插件开关','备份',backup,'请重启酒馆并刷新页面')
