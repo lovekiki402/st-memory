@@ -292,6 +292,7 @@ globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
  }
  try{
   showTokens(0)
+  let auditFirst=Infinity
   if(verifiedChat!==chat){
    const check=await memoryAction(chat,'audit',{rows:c.chat.map(encode)})
    if(!current())return
@@ -299,6 +300,7 @@ globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
     if(typeof document!=='undefined')document.querySelector('[data-chat-state]').textContent=check.kind+' · 从第 '+(check.first+1)+' 楼变化，请在聊天数据库核对更新'
     return
    }
+   if(check.kind==='重写')auditFirst=check.first
    verifiedChat=chat
   }
   const prior=saved?.chat===chat?saved:null
@@ -308,8 +310,9 @@ globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
   const query=c.chat.slice(-2).map(m=>m.mes).join(' ').slice(-512)
   // A zero-length append reads committed hits without truncating the stored prefix.
   const importing=pausedChat===chat||job?.chat===chat||total-n>batchSize||n>total&&n>batchSize
-  if(dirtyFrom<n&&total-dirtyFrom>batchSize)return
-  const start=importing?n:total<=batchSize?0:Math.min(dirtyFrom,Math.max(0,Math.min(total,n)-(dirtyFrom<n?batchSize:4)))
+  const changedAt=Math.min(dirtyFrom,auditFirst)
+  if(changedAt<n&&total-changedAt>batchSize)return
+  const start=importing?n:total<=batchSize?0:Math.min(changedAt,Math.max(0,Math.min(total,n)-(changedAt<n?batchSize:4)))
   const rows=importing?[]:c.chat.slice(start).map(encode)
   const result=await request({rev,start,rows,query,rangeTrim:true,generating:!!eventTypes.GENERATION_ENDED})
   if(result.background)apiChat=chat
@@ -377,7 +380,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.3</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.4</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
@@ -1175,7 +1178,19 @@ function mount(){
     const data=await request({action:'panel',offset})
     if(!active()||task.stop)break
     if(data.rev!==task.rev||data.options.auto||data.options.record===false)throw Error('设置或记录已变化，请刷新')
-    if(data.items.some(row=>encode(context().chat[row.i])!==row.raw))throw Error('历史内容有变化，已保留原记录，请核对聊天')
+    if(data.items.some(row=>encode(context().chat[row.i])!==row.raw)){
+     const rows=context().chat.map(encode)
+     const check=await request({action:'audit',rows})
+     if(!active()||task.stop)return
+     if(check.rev!==task.rev||check.kind!=='重写'||check.first<Math.max(0,check.n-batchSize)||check.total<check.n)
+      throw Error('历史内容有变化，已保留原记录，请核对聊天')
+     const repaired=await request({action:'repair',rev:task.rev,rows})
+     if(!active()||task.stop)return
+     task.n=repaired.n;task.rev=repaired.rev
+     verifiedChat=chat;dirtyFrom=Infinity
+     notice='尾部 roll 已备份并同步 · 备份 '+repaired.backup
+     break
+    }
     el('[data-message]').textContent='核对已有记录 '+Math.min(offset+20,task.n)+' / '+task.n
    }
    while(active()&&!task.stop&&task.n<total){
@@ -1190,7 +1205,7 @@ function mount(){
     await new Promise(resolve=>setTimeout(resolve,65))
    }
    if(active()){
-    notice=task.stop?'已暂停，进度已保存':'导入完成'
+    notice=task.stop?'已暂停，进度已保存':notice||'导入完成'
     if(!task.stop)dirtyFrom=Infinity
    }
   }catch(e){if(active())notice=e.message}
@@ -1269,7 +1284,7 @@ function mount(){
    if(!Number.isInteger(o.keep))el('[data-backlog]').textContent=''
    el('[data-version]').textContent=data.categories?'已提取至第 '+data.processed+' 条'+(data.failures?' · 失败 '+data.failures+' 次':''):'请在 Termux 更新后端并重启酒馆以启用分类记忆'
    el('#stm-api').hidden=!data.categories
-   if(!['0.9.0','0.9.3'].includes(data.backendVersion))el('[data-version]').textContent+=' · 请更新后端至 0.9.0 并重启酒馆'
+   if(!['0.9.0','0.9.4'].includes(data.backendVersion))el('[data-version]').textContent+=' · 请更新后端至 0.9.0 并重启酒馆'
    if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){

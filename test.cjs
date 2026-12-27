@@ -493,6 +493,10 @@ test('长聊天翻页再 roll 会自动同步末尾，旧楼层改写仍暂停',
  assert.ok(requests.some(x=>x.action==='audit'))
  assert.ok(requests.some(x=>x.rows?.length>=1&&x.start<=60&&x.start+x.rows.length===61))
  assert.equal(db.state(key).n,61)
+ chat[57].mes='尾部另一次改写'
+ handler(60)
+ await env.stMemoryRecall([],8192)
+ assert.ok(db.list(key,3,1)[0].raw.includes('尾部另一次改写'))
  chat[4].mes='旧历史被改'
  handler(4)
  const count=requests.length
