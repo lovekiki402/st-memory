@@ -24,6 +24,8 @@ with sync_playwright() as p:
  page.add_script_tag(path=str(root/'client.js'))
  page.evaluate("async()=>memoryAction(scope(c),undefined,{rev:'',start:0,rows:c.chat.map(encode),query:''})")
  page.locator('#stm-launch').click()
+ page.wait_for_function("!document.querySelector('fieldset').disabled")
+ assert '请更新后端' not in page.locator('[data-version]').text_content()
  page.locator('[data-native]>summary').click()
  page.wait_for_function("document.querySelector('[data-native-status]').textContent.includes('当前无有效变量')")
  page.locator('[data-native-template]').click()
@@ -61,6 +63,8 @@ with sync_playwright() as p:
  page.wait_for_timeout(650)
  assert page.evaluate('mutations')==0
  page.locator('#stm-launch').click()
+ page.wait_for_function("!document.querySelector('fieldset').disabled")
+ assert '请更新后端' not in page.locator('[data-version]').text_content()
  page.locator('[data-book]>summary').click()
  page.wait_for_function("document.querySelector('[data-book-values]').textContent.includes('车站')")
  # Switch while native state is loaded: no data from previous chat remains.
