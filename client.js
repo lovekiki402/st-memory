@@ -4,7 +4,7 @@ const scope=c=>!c.groupId&&c.chatId&&c.characters[c.characterId]?.avatar?
 const set=text=>context().setExtensionPrompt('st-memory',text,1,2,false,1)
 const batchSize=20
 const encode=m=>JSON.stringify([m.name,m.is_user,m.swipe_id,m.mes])
-let saved,epoch=0,job=null,dirtyFrom=Infinity,pausedChat=null
+let verifiedChat=null,saved,epoch=0,job=null,dirtyFrom=Infinity,pausedChat=null
 function stopImport(){
  if(job)job.stop=true
 }
@@ -18,6 +18,7 @@ for(const name of ['CHAT_CHANGED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DE
  if(eventTypes[name])eventSource.on(eventTypes[name],index=>{
   stopImport()
   dirtyFrom=name==='CHAT_CHANGED'?Infinity:Math.min(dirtyFrom,Number.isInteger(index)&&index>=0?index:0)
+  verifiedChat=null
   invalidate()
  })
 }
@@ -253,6 +254,15 @@ globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
  }
  try{
   showTokens(0)
+  if(verifiedChat!==chat){
+   const check=await memoryAction(chat,'audit',{rows:c.chat.map(encode)})
+   if(!current())return
+   if(['重写','回退'].includes(check.kind)){
+    document.querySelector('[data-chat-state]').textContent=check.kind+' · 从第 '+(check.first+1)+' 楼变化，请在聊天数据库核对更新'
+    return
+   }
+   verifiedChat=chat
+  }
   const prior=saved?.chat===chat?saved:null
   const {rev,n}=prior||await request({})
   if(!current())return
@@ -329,9 +339,14 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.8.1</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.8.2</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
+ <details data-database><summary>聊天数据库 · 分区与核对</summary>
+ <p>按账号、角色卡标识、聊天标识隔离。同一 SQLite 文件中有多份聊天分区，日期用于排序。复制与重命名产生新标识时保留独立分区，不自动合并。</p>
+ <p data-chat-state></p><button data-verify>核对当前完整聊天</button><div data-repair></div>
+ <button data-catalog>查看我的聊天分区</button><div data-catalog-list></div>
+ </details>
  <button data-center hidden>记忆管理中心</button>
  <section data-work hidden>
  <button data-back>‹ 返回长期记忆</button>
@@ -1024,6 +1039,7 @@ function mount(){
    for(const x of root.querySelectorAll('[data-options] input,[data-options] select,[data-options] textarea'))changed.delete(x)
    snapshot=data
    progress()
+   if(data.change)el('[data-chat-state]').textContent='上次同步 · '+data.change.kind+' · 第 '+(data.change.first+1)+' 楼起'
    const o=data.options
    field('bbs').checked=!!o.bbs
    field('bbsInject').checked=!!o.bbsInject
@@ -1132,6 +1148,50 @@ function mount(){
    if(page+20<data.n)button(pages,'下一页',()=>{page+=20;load()})
   }catch(e){if(id===sequence){status.textContent=e.message+' · 重新展开可刷新';group.disabled=false}}
  }
+ let catalogTicket=0
+ async function catalog(offset=0){
+  const ticket=++catalogTicket,chat=scope(context()),box=el('[data-catalog-list]')
+  box.textContent='读取中…'
+  try{
+   const data=await memoryAction(chat,'catalog',{offset})
+   if(ticket!==catalogTicket||chat!==scope(context()))return
+   box.textContent=data.items.length?'':'尚无已记录的聊天'
+   for(const item of data.items.slice(0,20)){
+    const section=document.createElement('details'),title=document.createElement('summary')
+    let card=item.chat,name=''
+    try{[card,name]=JSON.parse(item.chat)}catch{}
+    title.textContent=(item.chat===chat?'当前 · ':'')+card+' · '+name
+    const p=document.createElement('p')
+    p.textContent=item.n+' 楼原文 · '+item.memories+' 条记忆 · '+(item.kind||'旧版记录')+(item.stamp?' · 最近同步 '+new Date(item.stamp).toLocaleString():' · 同步时间未记录')
+    section.append(title,p);box.append(section)
+   }
+   if(offset)button(box,'上一页',()=>catalog(offset-20))
+   if(data.items.length>20)button(box,'下一页',()=>catalog(offset+20))
+  }catch(e){if(ticket===catalogTicket)box.textContent=e.message}
+ }
+ el('[data-catalog]').onclick=()=>catalog()
+ el('[data-verify]').onclick=async event=>{
+  const trigger=event.currentTarget,report=el('[data-chat-state]'),box=el('[data-repair]'),chat=scope(context()),ticket=epoch
+  trigger.disabled=true;box.replaceChildren();report.textContent='核对中…'
+  const rows=context().chat.map(encode)
+  try{
+   const check=await memoryAction(chat,'audit',{rows})
+   if(chat!==scope(context())||ticket!==epoch)return
+   report.textContent=check.kind+' · 数据库 '+check.n+' 楼 / 当前 '+check.total+' 楼'+(['重写','回退'].includes(check.kind)?' · 第 '+(check.first+1)+' 楼起不同':'')
+   if(!['重写','回退'].includes(check.kind)){verifiedChat=chat;return}
+   button(box,'备份后更新当前分区',async()=>{
+    if(chat!==scope(context())||epoch!==ticket||!confirm('确认页面包含完整聊天？将备份数据库，再撤销变化位置之后的自动记忆。手动和锁定记忆需另行核对。'))return
+    try{
+     const result=await memoryAction(chat,'repair',{rev:check.rev,rows})
+     if(chat!==scope(context())||epoch!==ticket)return
+     invalidate();dirtyFrom=Infinity;verifiedChat=chat
+     report.textContent='已更新 · 备份 '+result.backup+' · 后续按提取设置重新整理'
+     box.replaceChildren();catalog()
+    }catch(e){report.textContent=e.message}
+   })
+  }catch(e){report.textContent=e.message}
+  finally{trigger.disabled=false}
+ }
  el('[data-balanced]').onclick=()=>{
   field('trim').checked=true
   field('keep').value=20
@@ -1157,6 +1217,7 @@ function mount(){
  }
 
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
+  catalogTicket++;el('[data-catalog-list]').replaceChildren();el('[data-repair]').replaceChildren();el('[data-chat-state]').textContent='待核对'
   leaveCenter();el('[data-center]').hidden=true;el('[data-instructions]').value=''
   snapshot=null;logSeq++;el('[data-kind]').value='全部'
   bookNotify({status:''},'')

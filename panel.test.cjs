@@ -27,6 +27,13 @@ require('node:test')('panel and upgrade',async t=>{
  assert.equal((await call('save',{...opts,mode:'st',auto:true})).options.mode,'st')
  assert.equal((await call('export')).length,5)
  assert.ok((await call('backup')).name)
+ const before=await call('audit',{rows:['changed']})
+ assert.equal(before.kind,'重写')
+ assert.equal(await call('repair',{rev:'stale',rows:['changed']}),409)
+ const repaired=await call('repair',{rev:before.rev,rows:['changed']})
+ assert.ok(fs.existsSync(home+'/st-memory/backups/'+repaired.backup))
+ assert.equal(repaired.n,1)
+ assert.equal((await call('catalog')).items.length,1)
  const st=home+'/SillyTavern'
  for(const dir of ['/src','/public/scripts'])fs.mkdirSync(st+dir,{recursive:true})
  fs.writeFileSync(st+'/config.yaml','enableServerPlugins: false # keep')
@@ -37,5 +44,5 @@ require('node:test')('panel and upgrade',async t=>{
   if(fs.existsSync(home+'/st-memory/native-ui'))assert.equal(fs.existsSync(st+'/public/scripts/extensions/third-party/st-memory'),false)
   assert.equal(fs.existsSync(st+'/plugins/st-memory/index.cjs'),mode!=='uninstall')
  }
- assert.equal((await call('panel')).items.at(-1).note,'黄铜钥匙')
+ assert.equal((await call('panel')).items.at(-1).raw,'changed')
 })

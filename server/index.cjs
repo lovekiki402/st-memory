@@ -290,6 +290,7 @@ function cards(db,sql,transaction,state,prefs){
 function open(file){
  const db=new DatabaseSync(file)
  db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS chat_changes(k TEXT PRIMARY KEY,kind TEXT,first INTEGER,stamp INTEGER);
  CREATE TABLE IF NOT EXISTS bbs_sync(k TEXT PRIMARY KEY,stamp INTEGER);
  CREATE TABLE IF NOT EXISTS bbs_current(k TEXT,field TEXT,value TEXT,PRIMARY KEY(k,field));
  CREATE TABLE IF NOT EXISTS bbs_log(id INTEGER PRIMARY KEY,k TEXT,stamp INTEGER,anchor TEXT,field TEXT,prior TEXT,value TEXT);
@@ -318,6 +319,7 @@ function open(file){
    while(i<start+rows.length&&read.get(k,i)?.raw===rows[i-start])i++
    const n=start+rows.length
    if(i===n&&n===old.n)return old
+   const first=i,kind=!old.rev?'新存档':i<Math.min(old.n,n)?'重写':n<old.n?'回退':'继续聊天'
    if(i<old.n)memory.reset(k,i)
    sql('DELETE FROM words WHERE k=? AND i>=?').run(k,i)
    sql('DELETE FROM lines WHERE k=? AND i>=?').run(k,i)
@@ -327,6 +329,7 @@ function open(file){
     add.run(k,i,raw)
     index(k,i,raw)
    }
+   sql('INSERT OR REPLACE INTO chat_changes VALUES(?,?,?,?)').run(k,kind,first,Date.now())
    const next=randomUUID()
    sql('INSERT OR REPLACE INTO chats VALUES(?,?,?)').run(k,next,n)
    return {rev:next,n}
@@ -425,7 +428,21 @@ function open(file){
    WHEN field LIKE '人物 · %' THEN '关系变化' ELSE '时间地点' END)
    ORDER BY id DESC LIMIT 21 OFFSET ?`).all(k,filter,filter,offset)
  }
- return {memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
+ function catalog(user,offset=0){
+  return sql(`SELECT c.k,c.n,c.rev,h.kind,h.first,h.stamp,
+   (SELECT count(*) FROM cards WHERE k=c.k) AS memories
+   FROM chats c LEFT JOIN chat_changes h ON h.k=c.k
+   WHERE json_valid(c.k) AND json_extract(c.k,'$[0]')=? ORDER BY coalesce(h.stamp,0) DESC,c.k LIMIT 21 OFFSET ?`)
+   .all(user,offset).map(({k,...row})=>({...row,chat:JSON.parse(k)[1]}))
+ }
+ function audit(k,rows){
+  const old=state(k),read=sql('SELECT raw FROM lines WHERE k=? AND i=?')
+  let first=0
+  while(first<Math.min(old.n,rows.length)&&read.get(k,first)?.raw===rows[first])first++
+  const kind=!old.rev?'新存档':first<Math.min(old.n,rows.length)?'重写':rows.length<old.n?'回退':rows.length>old.n?'继续聊天':'重新打开旧聊天'
+  return {...old,first,total:rows.length,kind}
+ }
+ return {catalog,audit,change:k=>sql('SELECT kind,first,stamp FROM chat_changes WHERE k=?').get(k),memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=2*json_extract(p.json,'$.interval')) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
 }
 exports.open=open
 let store,timer,busy=false,idleAfter=0
@@ -446,6 +463,20 @@ exports.init=async router=>{
    if(!Number.isSafeInteger(offset)||offset<0)return res.sendStatus(400)
    const admin=!!req.user.profile.admin
    const m=store.memory
+   if(action==='catalog')return res.json({items:store.catalog(user,offset)})
+   if(action==='audit'||action==='repair'){
+    if(!Array.isArray(rows)||rows.length>50000||rows.some(x=>typeof x!=='string'||x.length>65536))return res.sendStatus(400)
+    const check=store.audit(k,rows)
+    if(action==='audit')return res.json(check)
+    if(!admin||cfg.record===false||rev!==check.rev)return res.sendStatus(409)
+    const folder=join(dir,'..','backups')
+    mkdirSync(folder,{recursive:true,mode:0o700})
+    const name=Date.now()+'-'+randomUUID()+'.sqlite'
+    store.backup(join(folder,name))
+    const result=store.sync(k,{rev,start:0,rows})
+    if(!result)return res.sendStatus(409)
+    return res.json({...result,backup:name,kind:check.kind})
+   }
    if(action==='bbs'){
     if(!cfg.bbs||cfg.record===false||req.body.actor!==cfg.bbsActor||!!req.body.all!==!!cfg.bbsAll)return res.sendStatus(409)
     try{return res.json({stamp:store.variables(k,req.body.values)})}catch(e){if(e.message==='invalid variables')return res.sendStatus(400);throw e}
@@ -555,7 +586,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),options,defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))

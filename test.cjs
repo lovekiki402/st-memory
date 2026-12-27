@@ -101,7 +101,7 @@ test('万层聊天只裁剪已提取副本，保护积压、关闭时恢复及�
  eventSource:{on(){}},eventTypes:{},getRequestHeaders:()=>({}),setExtensionPrompt(){},getTokenCountAsync:async()=>80}
  const result={rev:'v',n:chat.length,keep:24,processed:9990,ranges:[[0,9990]],cards:[{layer:'摘要',body:'共同经历',stop:9990}],trim:true,hits:[{text:'共同经历'}]}
  const env={SillyTavern:{getContext:()=>c},AbortSignal,TextEncoder,console,fetch:async(url,opts)=>{
-  assert.ok((JSON.parse(opts.body).rows?.length||0)<=4)
+  assert.ok(JSON.parse(opts.body).action==='audit'||(JSON.parse(opts.body).rows?.length||0)<=4)
   return {ok:true,json:async()=>result}
  }}
  require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
@@ -344,4 +344,23 @@ test('叙事长度与模型章节校验，过期结果不会覆盖',t=>{
  assert.equal(m.recall('x','').cards.find(x=>x.layer==='章节').body,'整理后的章节。')
  assert.throws(()=>m.chapterFinish('x',job,JSON.stringify({body:'过期覆盖'})))
  assert.equal(m.chapter('other',2),null)
+})
+
+test('聊天核对区分新建、继续、回退与重写，目录按账号隔离',t=>{
+ const db=plugin.open(':memory:')
+ t.after(()=>db.close())
+ const k=JSON.stringify(['甲',JSON.stringify(['角色A','存档1'])]),other=JSON.stringify(['乙','另一聊天'])
+ assert.equal(db.audit(k,['a']).kind,'新存档')
+ db.sync(k,{rev:'',start:0,rows:['a','b','c']})
+ assert.equal(db.audit(k,['a','b','c']).kind,'重新打开旧聊天')
+ assert.equal(db.audit(k,['a','b','c','d']).kind,'继续聊天')
+ assert.equal(db.audit(k,['a']).kind,'回退')
+ assert.equal(db.audit(k,['a','新回复','c']).kind,'重写')
+ assert.equal(db.audit(k,['a','新回复','c']).first,1)
+ db.sync(other,{rev:'',start:0,rows:['隐私']})
+ assert.equal(db.catalog('甲').length,1)
+ assert.equal(db.catalog('乙').length,1)
+ assert.equal(db.catalog('丙').length,0)
+ db.sync(k,{rev:db.state(k).rev,start:0,rows:['a','新回复']})
+ assert.equal(db.change(k).kind,'重写')
 })
