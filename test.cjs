@@ -540,3 +540,18 @@ test('当前聊天纯文本和 Obsidian 导出不含原文 JSON 或其他聊天'
  assert.match(md,/^## 重要事件/m)
  assert.equal(db.memory.browse(k)[0].body.includes('<details>'),true)
 })
+
+test('柏宝书数值零与积极评价矛盾时不注入误导数值',()=>{
+ const c={characters:[{avatar:'npc.png',name:'Npc'}],characterId:0,chatId:'x',chat:[],eventSource:{on(){}},eventTypes:{},getRequestHeaders:()=>({}),setExtensionPrompt(){}}
+ const snap={apiVersion:1,chat:{id:'x',length:0},coverage:{complete:true},vars:{engine_meta:{system_name:'Baibaoshu_Memory_Engine_Vars',version:'2.0'},characters:{zhou:{name:'周景行',affection_system:{affection_score:0,inner_favor:'有好感',outer_attitude:'友善亲近'}}}}}
+ const env={SillyTavern:{getContext:()=>c},STBaiBaiBook:{getSnapshot:()=>snap}}
+ require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
+ let data=env.readBook(c,'zhou',true)
+ assert.match(data.people[0].conflict,/数值为 0/)
+ assert.equal(data.people[0].score,undefined)
+ assert.equal(data.values['人物 · 周景行 · 好感'],undefined)
+ snap.vars.characters.zhou.affection_system.affection_score=50
+ data=env.readBook(c,'zhou',true)
+ assert.equal(data.people[0].score,50)
+ assert.match(data.values['人物 · 周景行 · 好感'],/^50/)
+})

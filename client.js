@@ -176,7 +176,11 @@ function readBook(c,actor='',all=false,snapshot){
    add(prefix+'状态',person.current_state)
    add(prefix+'好感',a?.affection_score,a?.inner_favor,a?.outer_attitude)
    const score=a?.affection_score
-   if(values[prefix+'好感']&&(typeof score==='number'||typeof score==='string'&&score.trim())&&Number.isFinite(Number(score)))
+   if(Number(score)===0&&['有好感','深爱/迷恋'].includes(a?.inner_favor)){
+    group.conflict='柏宝书数值为 0，文字评价为“'+a.inner_favor+'”；两者不一致，请检查柏宝书变量更新。'
+    delete values[prefix+'好感']
+   }
+   if(!group.conflict&&values[prefix+'好感']&&(typeof score==='number'||typeof score==='string'&&score.trim())&&Number.isFinite(Number(score)))
     group.score=Number(score)
    add(prefix+'变化原因',a?.last_delta,a?.last_change_reason)
    for(const [key,label] of Object.entries({trust:'信任',tacit_understanding:'默契',conflict:'冲突',distance:'距离'}))
@@ -380,7 +384,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.5</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.6</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
@@ -763,6 +767,7 @@ function mount(){
    section.open=expanded.has(person.id)
    title.textContent=person.name
    section.append(title)
+   if(person.conflict){const warning=document.createElement('p');warning.textContent=person.conflict;section.append(warning)}
    if(person.score!==undefined){
     const [min,max]=Array.isArray(live.range)&&live.range.length===2&&live.range.every(Number.isFinite)&&live.range[1]>live.range[0]?live.range:[0,100]
     title.textContent+=' · 好感 '+person.score+' / '+max
@@ -808,7 +813,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.5 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.6 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
