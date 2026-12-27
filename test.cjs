@@ -472,3 +472,31 @@ test('重启拒绝旧版在途提取结果，单楼超预算仍完整读取',t=>
  assert.equal(db.memory.cursor('x').pos,0)
  assert.ok(db.memory.claim('x'))
 })
+
+test('长聊天翻页再 roll 会自动同步末尾，旧楼层改写仍暂停',async t=>{
+ const db=plugin.open(':memory:'),key=JSON.stringify(['me','["a","x"]'])
+ t.after(()=>db.close())
+ const chat=Array.from({length:61},(_,i)=>({name:'NPC',is_user:false,mes:'原文'+i}))
+ let saved=db.sync(key,{rev:'',start:0,rows:chat.map(m=>JSON.stringify([m.name,m.is_user,m.swipe_id,m.mes]))})
+ let handler,requests=[]
+ const c={chat,characters:[{avatar:'a'}],characterId:0,chatId:'x',eventSource:{on:(name,fn)=>{if(name==='swipe')handler=fn}},eventTypes:{MESSAGE_SWIPED:'swipe'},getRequestHeaders:()=>({}),setExtensionPrompt(){},getTokenCountAsync:async()=>20}
+ const env={SillyTavern:{getContext:()=>c},AbortSignal,TextEncoder,console,fetch:async(_url,opts)=>{
+  const body=JSON.parse(opts.body);requests.push(body)
+  const data=body.action==='audit'?db.audit(key,body.rows):body.rows===undefined?db.state(key):db.sync(key,body)
+  return {ok:!!data,status:data?200:409,json:async()=>({...data,hits:[]})}
+ }}
+ require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
+ chat[60].mes='roll 新结果'
+ handler()
+ await env.stMemoryRecall([],8192)
+ assert.equal(db.list(key,0,1)[0].raw.includes('roll 新结果'),true)
+ assert.ok(requests.some(x=>x.action==='audit'))
+ assert.ok(requests.some(x=>x.rows?.length>=1&&x.start<=60&&x.start+x.rows.length===61))
+ assert.equal(db.state(key).n,61)
+ chat[4].mes='旧历史被改'
+ handler(4)
+ const count=requests.length
+ await env.stMemoryRecall([],8192)
+ assert.equal(requests.slice(count).filter(x=>x.rows&&x.action!=='audit').length,0)
+ assert.equal(db.list(key,56,1)[0].raw.includes('原文4'),true)
+})

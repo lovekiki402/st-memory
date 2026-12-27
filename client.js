@@ -47,7 +47,8 @@ for(const name of ['CHAT_CHANGED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DE
  if(eventTypes[name])eventSource.on(eventTypes[name],index=>{
   if(name==='CHAT_CHANGED')diagnostics.switched()
   stopImport()
-  dirtyFrom=name==='CHAT_CHANGED'?Infinity:Math.min(dirtyFrom,Number.isInteger(index)&&index>=0?index:0)
+  const floor=Number.isInteger(index)&&index>=0?index:Math.max(0,(context().chat?.length||1)-1)
+  dirtyFrom=name==='CHAT_CHANGED'?Infinity:Math.min(dirtyFrom,floor)
   verifiedChat=null
   invalidate()
  })
@@ -294,8 +295,8 @@ globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
   if(verifiedChat!==chat){
    const check=await memoryAction(chat,'audit',{rows:c.chat.map(encode)})
    if(!current())return
-   if(['重写','回退'].includes(check.kind)){
-    document.querySelector('[data-chat-state]').textContent=check.kind+' · 从第 '+(check.first+1)+' 楼变化，请在聊天数据库核对更新'
+   if(['重写','回退'].includes(check.kind)&&!(check.kind==='重写'&&check.first>=check.n-batchSize)){
+    if(typeof document!=='undefined')document.querySelector('[data-chat-state]').textContent=check.kind+' · 从第 '+(check.first+1)+' 楼变化，请在聊天数据库核对更新'
     return
    }
    verifiedChat=chat
@@ -308,7 +309,7 @@ globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
   // A zero-length append reads committed hits without truncating the stored prefix.
   const importing=pausedChat===chat||job?.chat===chat||total-n>batchSize||n>total&&n>batchSize
   if(dirtyFrom<n&&total-dirtyFrom>batchSize)return
-  const start=importing?n:total<=batchSize?0:Math.min(dirtyFrom,Math.max(0,Math.min(total,n)-4))
+  const start=importing?n:total<=batchSize?0:Math.min(dirtyFrom,Math.max(0,Math.min(total,n)-(dirtyFrom<n?batchSize:4)))
   const rows=importing?[]:c.chat.slice(start).map(encode)
   const result=await request({rev,start,rows,query,rangeTrim:true,generating:!!eventTypes.GENERATION_ENDED})
   if(result.background)apiChat=chat
@@ -376,7 +377,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-title">长期记忆</div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.0</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.1</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
