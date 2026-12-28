@@ -403,7 +403,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-head"><div class="stm-title">长期记忆</div></div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.8</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.9</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
@@ -534,7 +534,13 @@ function mount(){
  launch.type='button'
  launch.textContent='记忆'
  launch.id='stm-launch'
- launch.style.cssText='position:fixed;right:8px;bottom:24%;z-index:2147483646;width:62px;height:62px;border-radius:50%;background:#254744;color:white;border:1px solid #80bbb1;font:12px/1.3 system-ui;white-space:pre-line;cursor:pointer;touch-action:none;box-shadow:0 4px 16px #0005'
+ const launchHost=document.createElement('div')
+ launchHost.id='stm-launch-host'
+ launchHost.style.cssText='all:initial!important;position:fixed!important;right:8px!important;bottom:24%!important;z-index:2147483646!important;width:62px!important;height:62px!important;display:block!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important'
+ const launchRoot=launchHost.attachShadow({mode:'open'})
+ const launchStyle=document.createElement('style')
+ launchStyle.textContent='button{all:unset;box-sizing:border-box;display:flex;width:62px;height:62px;align-items:center;justify-content:center;border-radius:50%;background:#254744;color:white;border:1px solid #80bbb1;font:12px/1.3 system-ui;text-align:center;white-space:pre-line;cursor:pointer;touch-action:none;box-shadow:0 4px 16px #0005}'
+ launchRoot.append(launchStyle,launch)
  const dialog=document.createElement('dialog')
  dialog.id='stm-dialog'
  dialog.setAttribute('aria-label','长期记忆')
@@ -602,10 +608,11 @@ function mount(){
  close.onclick=()=>dialog.close()
  root.querySelector('.stm-head').append(close)
  dialog.append(root)
- document.body.append(launch,dialog)
+ document.documentElement.append(launchHost)
+ document.body.append(dialog)
  let movedBall=false,dragBall
  launch.addEventListener('pointerdown',event=>{
-  dragBall={x:event.clientX,y:event.clientY,left:launch.getBoundingClientRect().left,top:launch.getBoundingClientRect().top}
+  dragBall={x:event.clientX,y:event.clientY,left:launchHost.getBoundingClientRect().left,top:launchHost.getBoundingClientRect().top}
   movedBall=false;launch.setPointerCapture(event.pointerId)
  })
  launch.addEventListener('pointermove',event=>{
@@ -613,9 +620,9 @@ function mount(){
   const dx=event.clientX-dragBall.x,dy=event.clientY-dragBall.y
   if(Math.abs(dx)+Math.abs(dy)<8&&!movedBall)return
   movedBall=true
-  launch.style.left=Math.max(0,Math.min(window.innerWidth-launch.offsetWidth,dragBall.left+dx))+'px'
-  launch.style.top=Math.max(0,Math.min(window.innerHeight-launch.offsetHeight,dragBall.top+dy))+'px'
-  launch.style.right='auto';launch.style.bottom='auto'
+  launchHost.style.setProperty('left',Math.max(0,Math.min(window.innerWidth-launchHost.offsetWidth,dragBall.left+dx))+'px','important')
+  launchHost.style.setProperty('top',Math.max(0,Math.min(window.innerHeight-launchHost.offsetHeight,dragBall.top+dy))+'px','important')
+  launchHost.style.setProperty('right','auto','important');launchHost.style.setProperty('bottom','auto','important')
  })
  launch.addEventListener('pointerup',()=>{dragBall=null})
  launch.onclick=()=>{
@@ -849,7 +856,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.8 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.9 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}

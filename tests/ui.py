@@ -12,7 +12,7 @@ with sync_playwright() as p:
  errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
  page.on('dialog',lambda d:d.accept())
  page.expose_function('backendRequest',request)
- page.set_content('<main></main>')
+ page.set_content('<style>body{transform:translateZ(0)}body>button{display:none!important;visibility:hidden!important}</style><main></main>')
  page.evaluate('''()=>{
  window.handlers={};
  window.c={chat:[{name:'测试',is_user:false,mes:'图书馆'}],characters:[{avatar:'a',name:'林夏'}],characterId:0,chatId:'x',eventSource:{on:(n,f)=>(handlers[n]??=[]).push(f)},eventTypes:{CHAT_CHANGED:'changed'},getRequestHeaders:()=>({}),setExtensionPrompt(){}};
@@ -24,6 +24,7 @@ with sync_playwright() as p:
  page.add_script_tag(path=str(root/'client.js'))
  page.evaluate("async()=>memoryAction(scope(c),undefined,{rev:'',start:0,rows:c.chat.map(encode),query:''})")
  ball=page.locator('#stm-launch')
+ assert ball.is_visible()
  before=ball.bounding_box()
  page.mouse.move(before['x']+20,before['y']+20)
  page.mouse.down()
