@@ -270,7 +270,11 @@ async function follow(chat,force=false,range){
    await memoryAction(chat,'finish',{token:batch.token,text:''}).catch(()=>{})
    throw Error('酒馆模型调用失败，请检查当前连接')
   }
-  await memoryAction(chat,'finish',{token:batch.token,text:normalizeBatch(text)})
+  try{await memoryAction(chat,'finish',{token:batch.token,text:normalizeBatch(text)})}
+  catch(error){
+   const state=await memoryAction(chat,'autoStatus').catch(()=>null)
+   throw Error(state?.failure?'提取未推进：'+state.failure:error.message)
+  }
   return true
  }finally{extracting=false}
 }
@@ -406,7 +410,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-head"><div class="stm-title">长期记忆</div></div>
  <div class="stm-meta"><span role="status"></span><span id="stm-injection">本页尚未生成</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.11</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.12</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
@@ -868,7 +872,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.11 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.12 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
@@ -1355,8 +1359,8 @@ function mount(){
    el('[data-version]').textContent=data.categories?'已提取至第 '+data.processed+' 条'+(data.failures?' · 失败 '+data.failures+' 次':''):'请在 Termux 更新后端并重启酒馆以启用分类记忆'
    el('#stm-api').hidden=!data.categories
    const backend=/^(\d+)\.(\d+)\.(\d+)$/.exec(data.backendVersion||'')
-   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<910)
-    el('[data-version]').textContent+=' · 请更新后端至 0.9.10 并重启酒馆'
+   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<912)
+    el('[data-version]').textContent+=' · 请更新后端至 0.9.12 并重启酒馆'
    if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){
@@ -1388,16 +1392,22 @@ function mount(){
     report.textContent='正在读取本批记录…'
     try{
      const before=await memoryAction(chat,'cards')
+     const beforeProgress=await memoryAction(chat,'autoStatus')
      if(!current())return
      if(o.mode==='st'){
-      if(!await follow(chat,true))throw Error('暂无待处理记录或已有提取任务，请刷新进度')
+      if(!await follow(chat,true)){
+       const now=await memoryAction(chat,'autoStatus')
+       throw Error(now.processed>=now.n?'当前分区已处理到第 '+now.processed+' 条，没有待提取原文':'仍有 '+(now.n-now.processed)+' 条待提取；当前有模型任务占用，请稍后重试')
+      }
      }else await memoryAction(chat,'run')
      if(!current())return
      const after=await memoryAction(chat,'cards')
+     const afterProgress=await memoryAction(chat,'autoStatus')
      if(!current())return
      const previous=new Map(before.counts.map(x=>[x.category,x.n]))
      const added=after.counts.map(x=>[x.category,x.n-(previous.get(x.category)||0)]).filter(([,n])=>n>0)
-     report.textContent=added.length?'新增 '+added.map(([name,n])=>name+' '+n+' 条').join('、'):'本批新增 0 条。可能没有可提取内容，或记录重复、已锁定。'
+     const advanced=afterProgress.processed-beforeProgress.processed
+     report.textContent=(advanced>0?'已处理 '+advanced+' 条原文，进度到第 '+afterProgress.processed+' 条 · ':'历史补提 · ')+(added.length?'新增 '+added.map(([name,n])=>name+' '+n+' 条').join('、'):'新增 0 条记忆（内容可能重复或无长期价值）')
      field('filter').value=''
      field('find').value=''
      cardPage=0
@@ -1475,6 +1485,17 @@ function mount(){
     const p=document.createElement('p')
     p.textContent=item.n+' 楼原文 · '+item.memories+' 条记忆 · '+(item.kind||'旧版记录')+(item.stamp?' · 最近同步 '+new Date(item.stamp).toLocaleString():' · 同步时间未记录')
     section.append(title,p);box.append(section)
+    if(item.compatible&&item.memories)button(section,'备份并继承此分区记忆',async event=>{
+     if(!confirm('已核对旧分区与当前聊天原文一致。先备份数据库，再把旧分区记忆复制到当前分区；旧分区保留。若开启自动提取，剩余楼层会调用模型。继续吗？'))return
+     const trigger=event.currentTarget;trigger.disabled=true
+     try{
+      const result=await memoryAction(chat,'inherit',{source:item.chat,rows:context().chat.map(encode)})
+      if(chat!==scope(context()))return
+      await load();catalog()
+      el('[data-report]').textContent='已继承 '+result.copied+' 条旧记忆 · 备份 '+result.backup
+     }catch(e){if(chat===scope(context()))status.textContent='继承失败：'+e.message+'；旧数据未改动'}
+     finally{trigger.disabled=false}
+    })
    }
    if(offset)button(box,'上一页',()=>catalog(offset-20))
    if(data.items.length>20)button(box,'下一页',()=>catalog(offset+20))

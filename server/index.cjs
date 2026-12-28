@@ -50,9 +50,11 @@ function cards(db,sql,transaction,state,prefs,native){
  CREATE INDEX IF NOT EXISTS npc_source ON npc_candidates(k,source);
  CREATE TABLE IF NOT EXISTS batches(k TEXT PRIMARY KEY,pos INTEGER,token TEXT,until INTEGER,fail INTEGER DEFAULT 0);
  UPDATE batches SET token=NULL,until=0;`)
+ const failureReasons=new Map()
  const cursor=k=>sql('SELECT * FROM batches WHERE k=?').get(k)||{pos:0,fail:0}
  const config=k=>({...defaults,...prefs(k)})
  function reset(k,i){
+  failureReasons.delete(k)
   const overlap=sql('SELECT first FROM digests WHERE k=? AND level=1 AND stop>? ORDER BY stop LIMIT 1').get(k,i)
   if(overlap)i=Math.min(i,overlap.first)
   sql('DELETE FROM digests WHERE k=? AND stop>?').run(k,i)
@@ -220,7 +222,7 @@ function cards(db,sql,transaction,state,prefs,native){
   try{
    const parsed=JSON.parse(text.trim().replace(/^\x60{3}(json)?/i,'').replace(/\x60{3}$/,''))
    const entries=Array.isArray(parsed)?parsed:parsed?.memories??parsed?.cards
-   if(!Array.isArray(entries)||entries.length>60)throw Error()
+   if(!Array.isArray(entries)||entries.length>60)throw Error('模型未返回可用的记忆数组，或超过 60 项')
    transaction(()=>{
     let summarized=false
     const names=[]
@@ -228,7 +230,7 @@ function cards(db,sql,transaction,state,prefs,native){
      for(const key of ['source','weight']){
       if(typeof item?.[key]==='string'&&/^\d+$/.test(item[key]))item[key]=Number(item[key])
      }
-     if(!Number.isInteger(item.source)||item.source<start||item.source>=end)throw Error()
+     if(!Number.isInteger(item.source)||item.source<start||item.source>=end)throw Error('来源楼层编号不在本批范围')
      if(repeat){
       if(Object.hasOwn(item,'close'))throw Error()
       if(['动态','摘要'].includes(item.layer))item.layer='长期'
@@ -263,8 +265,10 @@ function cards(db,sql,transaction,state,prefs,native){
     native.addCandidates(k,names,end-1)
     sql('UPDATE batches SET pos=?,token=NULL,until=0,fail=? WHERE k=?').run(repeat?current.pos:end,repeat?current.fail:0,k)
    })
+   failureReasons.delete(k)
    return true
-  }catch{
+  }catch(error){
+   failureReasons.set(k,error instanceof SyntaxError?'模型输出不是合法 JSON':error.message==='invalid card'?'分类、层级、权重或正文格式不符合要求':error.message==='来源楼层编号不在本批范围'||error.message==='模型未返回可用的记忆数组，或超过 60 项'?error.message:'记忆结构不符合要求')
    sql('UPDATE batches SET token=NULL,until=0,fail=fail+? WHERE k=?').run(repeat?0:1,k)
    return false
   }
@@ -304,7 +308,7 @@ function cards(db,sql,transaction,state,prefs,native){
    sql('UPDATE cards SET version=? WHERE id=?').run(randomUUID(),id)
   })
  }
- return {chapter,chapterFinish,review,merge,deadline,upcoming:k=>sql("SELECT c.id,c.body,d.due FROM deadlines d JOIN active_cards c ON c.id=d.id WHERE c.k=? AND c.category IN ('剧情伏笔','承诺约定') ORDER BY due").all(k),overview,reset,resolve,put:(k,item)=>transaction(()=>put(k,item,true)),browse,claim,finish,recall,cursor,
+ return {chapter,chapterFinish,review,merge,deadline,upcoming:k=>sql("SELECT c.id,c.body,d.due FROM deadlines d JOIN active_cards c ON c.id=d.id WHERE c.k=? AND c.category IN ('剧情伏笔','承诺约定') ORDER BY due").all(k),overview,reset,resolve,put:(k,item)=>transaction(()=>put(k,item,true)),browse,claim,finish,recall,cursor,failure:k=>failureReasons.get(k)||'',
   counts:(k,status='all')=>sql("SELECT category,count(*) AS n FROM cards c LEFT JOIN endings e ON c.id=e.id WHERE c.k=? AND (?='all' OR (e.id IS NOT NULL)=(?='closed')) GROUP BY category").all(k,status,status),
   cancel:k=>sql('UPDATE batches SET token=NULL,until=0,fail=0 WHERE k=?').run(k)}
 }
@@ -467,12 +471,54 @@ function open(file){
    WHEN field LIKE '人物 · %' THEN '关系变化' ELSE '时间地点' END)
    ORDER BY id DESC LIMIT 21 OFFSET ?`).all(k,filter,filter,offset)
  }
- function catalog(user,offset=0){
+ function canInherit(target,source){
+  if(target===source)return false
+  let a,b,owner,oldOwner
+  try{const to=JSON.parse(target),from=JSON.parse(source);owner=to[0];oldOwner=from[0];a=JSON.parse(to[1]);b=JSON.parse(from[1])}catch{return false}
+  const from=state(source),to=state(target)
+  if(owner!==oldOwner||a[0]!==b[0]||!from.n||from.n>to.n||!sql('SELECT 1 FROM cards WHERE k=? LIMIT 1').get(source))return false
+  return !sql('SELECT 1 FROM lines s LEFT JOIN lines t ON t.k=? AND t.i=s.i WHERE s.k=? AND (t.raw IS NULL OR t.raw!=s.raw) LIMIT 1').get(target,source)
+ }
+ function inherit(target,source){
+  if(!canInherit(target,source))throw Error('incompatible history')
+  return transaction(()=>{
+   if(!canInherit(target,source))throw Error('incompatible history')
+   const ids=new Map(),newIds=new Set()
+   const existing=sql('SELECT id FROM cards WHERE k=? AND category=? AND body=? AND source IS ?')
+   const add=sql('INSERT INTO cards(k,category,body,layer,slot,weight,locked,source,last,version) VALUES(?,?,?,?,?,?,?,?,?,?)')
+   const tag=sql('INSERT OR IGNORE INTO tags VALUES(?,?,?)')
+   for(const row of sql('SELECT * FROM cards WHERE k=? ORDER BY id').all(source)){
+    let id=existing.get(target,row.category,row.body,row.source)?.id
+    if(!id){
+     id=add.run(target,row.category,row.body,row.layer,row.slot,row.weight,row.locked,row.source,row.last,randomUUID()).lastInsertRowid
+     newIds.add(row.id)
+     for(const term of terms(row.body))tag.run(target,term,id)
+    }
+    ids.set(row.id,id)
+   }
+   for(const row of sql('SELECT * FROM endings WHERE k=?').all(source))if(newIds.has(row.id))
+    sql('INSERT INTO endings VALUES(?,?,?,?)').run(ids.get(row.id),target,row.reason,row.evidence)
+   for(const row of sql('SELECT * FROM deadlines WHERE id IN (SELECT id FROM cards WHERE k=?)').all(source))if(newIds.has(row.id))
+    sql('INSERT OR IGNORE INTO deadlines VALUES(?,?)').run(ids.get(row.id),row.due)
+   for(const row of sql('SELECT * FROM digests WHERE k=?').all(source))if(ids.has(row.card))
+    sql('INSERT OR IGNORE INTO digests VALUES(?,?,?,?,?,?)').run(target,row.level,row.first,row.stop,row.body,ids.get(row.card))
+   for(const row of sql('SELECT name,source FROM npc_candidates WHERE k=?').all(source))
+    sql('INSERT OR IGNORE INTO npc_candidates VALUES(?,?,?)').run(target,row.name,row.source)
+   if(!sql('SELECT 1 FROM native_versions WHERE k=? LIMIT 1').get(target))for(const row of sql('SELECT version,floor,stamp,origin,json,active FROM native_versions WHERE k=?').all(source))
+    sql('INSERT INTO native_versions(k,version,floor,stamp,origin,json,active) VALUES(?,?,?,?,?,?,?)').run(target,randomUUID(),row.floor,row.stamp,row.origin,row.json,row.active)
+   const old=memory.cursor(source),current=memory.cursor(target)
+   sql('INSERT OR IGNORE INTO batches(k,pos,token,until,fail) VALUES(?,?,NULL,0,0)').run(target,0)
+   const processed=current.pos?Math.min(current.pos,old.pos):old.pos
+   sql('UPDATE batches SET pos=?,token=NULL,until=0,fail=0 WHERE k=?').run(processed,target)
+   return {copied:newIds.size,processed}
+  })
+ }
+ function catalog(user,offset=0,target){
   return sql(`SELECT c.k,c.n,c.rev,h.kind,h.first,h.stamp,
    (SELECT count(*) FROM cards WHERE k=c.k) AS memories
    FROM chats c LEFT JOIN chat_changes h ON h.k=c.k
    WHERE json_valid(c.k) AND json_extract(c.k,'$[0]')=? ORDER BY coalesce(h.stamp,0) DESC,c.k LIMIT 21 OFFSET ?`)
-   .all(user,offset).map(({k,...row})=>({...row,chat:JSON.parse(k)[1]}))
+   .all(user,offset).map(({k,...row})=>({...row,chat:JSON.parse(k)[1],compatible:target?canInherit(target,k):false}))
  }
  function audit(k,rows){
   const old=state(k),read=sql('SELECT raw FROM lines WHERE k=? AND i=?')
@@ -481,7 +527,7 @@ function open(file){
   const kind=!old.rev?'新存档':first<Math.min(old.n,rows.length)?'重写':rows.length<old.n?'回退':rows.length>old.n?'继续聊天':'重新打开旧聊天'
   return {...old,first,total:rows.length,kind}
  }
- return {textExport,npcCandidates:k=>sql('SELECT name,min(source) AS source FROM npc_candidates WHERE k=? GROUP BY name ORDER BY source DESC LIMIT 100').all(k),native,catalog,audit,change:k=>sql('SELECT kind,first,stamp FROM chat_changes WHERE k=?').get(k),memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=1) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
+ return {textExport,npcCandidates:k=>sql('SELECT name,min(source) AS source FROM npc_candidates WHERE k=? GROUP BY name ORDER BY source DESC LIMIT 100').all(k),native,catalog,canInherit,inherit,audit,change:k=>sql('SELECT kind,first,stamp FROM chat_changes WHERE k=?').get(k),memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=1) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
 }
 exports.open=open
 let store,timer,busy=false,idleAfter=0
@@ -502,7 +548,7 @@ exports.init=async router=>{
    if(!Number.isSafeInteger(offset)||offset<0)return res.sendStatus(400)
    const admin=!!req.user.profile.admin
    const m=store.memory
-   if(action==='autoStatus')return res.json({...store.state(k),auto:cfg.auto===true,mode:cfg.mode||'local',processed:m.cursor(k).pos})
+   if(action==='autoStatus')return res.json({...store.state(k),auto:cfg.auto===true,mode:cfg.mode||'local',processed:m.cursor(k).pos,failure:m.failure(k)})
    if(action==='nativeRead')return res.json({...store.native.read(k),...store.state(k),history:store.native.history(k,offset),npcCandidates:store.npcCandidates(k)})
    if(action==='nativeVersion'){
     if(!Number.isSafeInteger(req.body.id))return res.sendStatus(400)
@@ -517,7 +563,20 @@ exports.init=async router=>{
     try{return res.json(store.native.save(k,req.body))}
     catch(e){if(['conflict','invalid native variables'].includes(e.message))return res.sendStatus(e.message==='conflict'?409:400);throw e}
    }
-   if(action==='catalog')return res.json({items:store.catalog(user,offset)})
+   if(action==='catalog')return res.json({items:store.catalog(user,offset,k)})
+   if(action==='inherit'){
+    const source=req.body.source
+    if(typeof source!=='string'||source.length>2048||!Array.isArray(rows)||rows.length>50000||rows.some(x=>typeof x!=='string'||x.length>65536))return res.sendStatus(400)
+    const check=store.audit(k,rows)
+    if(check.first!==check.n||check.total!==check.n)return res.sendStatus(409)
+    const from=JSON.stringify([user,source])
+    if(!store.canInherit(k,from))return res.sendStatus(409)
+    const folder=join(dir,'..','backups')
+    mkdirSync(folder,{recursive:true,mode:0o700})
+    const name=Date.now()+'-'+randomUUID()+'.sqlite'
+    store.backup(join(folder,name))
+    try{return res.json({...store.inherit(k,from),backup:name})}catch{return res.sendStatus(409)}
+   }
    if(action==='audit'||action==='repair'){
     if(!Array.isArray(rows)||rows.length>50000||rows.some(x=>typeof x!=='string'||x.length>65536))return res.sendStatus(400)
     const check=store.audit(k,rows)
@@ -641,7 +700,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),backendVersion:'0.9.10',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),backendVersion:'0.9.12',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))
