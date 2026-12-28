@@ -26,6 +26,7 @@ with sync_playwright() as p:
  ball=page.locator('#stm-launch')
  assert ball.is_visible()
  before=ball.bounding_box()
+ assert before['x']<30
  page.mouse.move(before['x']+20,before['y']+20)
  page.mouse.down()
  page.mouse.move(before['x']-35,before['y']-35,steps=5)
@@ -34,6 +35,9 @@ with sync_playwright() as p:
  assert after['x']<before['x'] and after['y']<before['y']
  page.locator('#stm-launch').click()
  page.wait_for_function("!document.querySelector('fieldset').disabled")
+ assert page.locator('#stm-injection').text_content()=='本页尚未生成'
+ page.locator('[data-reset-ball]').click()
+ assert abs(ball.bounding_box()['x']-8)<2
  assert '请更新后端' not in page.locator('[data-version]').text_content()
  head=page.locator('.stm-head')
  top=head.bounding_box()['y']

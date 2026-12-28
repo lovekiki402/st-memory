@@ -33,6 +33,7 @@ test('浏览器同源检索、注入和切换清空',async()=>{
  require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
  await env.stMemoryRecall([],8192)
  assert.match(prompt,/铜钥匙/)
+ assert.match(prompt,/以近期原文为当前现场/)
  listener()
  assert.equal(prompt,'')
 })
