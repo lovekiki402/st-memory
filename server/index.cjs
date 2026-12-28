@@ -8,7 +8,7 @@ const terms=text=>[...new Set((text.toLowerCase().match(/[\p{Script=Han}]+|[a-z0
  .flatMap(w=>/^[a-z0-9]/.test(w)?[w]:Array.from(w.slice(1),(_,i)=>w.slice(i,i+2))))].slice(0,512)
 
 const categories=['人物档案','感情记忆','人物关系','重要事件','承诺约定','秘密记忆','剧情伏笔','物品记忆','偏好习惯','身体状态','场景记忆','特殊记忆']
-const defaults={style:'custom',summaryLength:80,chapterLength:600,stageLength:600,emotion:false,dialogue:false,afterglow:false,bbs:false,bbsAll:false,bbsInject:false,bbsActor:'',mode:'local',interval:5,output:2000,budget:1500,trim:true,keep:20,weighted:true,keywords:true,
+const defaults={style:'custom',summaryLength:80,chapterLength:600,stageLength:600,emotion:false,dialogue:false,afterglow:false,bbs:false,bbsAll:false,bbsInject:false,bbsActor:'',mode:'local',interval:10,output:2000,budget:1500,trim:true,keep:20,weighted:true,keywords:true,
  prompt:'用第三人称提取有长期价值的事实、转折、条件、否定和未完成事项。明确人物，不推测，不把梦境、传闻、单方感情当成事实。忽略寒暄和重复。秘密只标为秘密记忆，不写入摘要。'}
 const styles={facts:'客观记录事实、因果和结果。',narrative:'用凝练叙事保留原文的关键动作与相处方式，不扩写。',mixed:'事实精确，关系转折保留具体诱因和表现，避免空泛的感情升温。',custom:''}
 const stylePrompt=cfg=>styles[cfg.style]+(cfg.emotion?'保留情绪变化的诱因和外在表现，不推测心理。':'')+
@@ -641,7 +641,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),backendVersion:'0.9.8',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),backendVersion:'0.9.10',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))

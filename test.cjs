@@ -580,6 +580,14 @@ test('后台 API 单条积压即可进入自动队列',t=>{
  db.sync(k,{rev:'',start:0,rows:['一条新消息']})
  assert.equal(db.next(),k)
 })
+test('新聊天默认每批最多十轮且保留字符预算',t=>{
+ const db=plugin.open(':memory:'),k='larger-batch'
+ t.after(()=>db.close())
+ db.save(k,{mode:'st',auto:true})
+ const rows=Array.from({length:22},(_,i)=>'第 '+i+' 条')
+ db.sync(k,{rev:'',start:0,rows})
+ assert.equal(db.memory.claim(k).rows.length,20)
+})
 test('生成结束自动记录最新楼层并重新排队',async t=>{
  const db=plugin.open(':memory:'),k=JSON.stringify(['me','["a","x"]'])
  t.after(()=>db.close())

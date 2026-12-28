@@ -59,9 +59,13 @@ function queueIdle(chat,left=3){
  idleTimer=setTimeout(async()=>{
   if(generating||extracting||job||scope(context())!==chat)return
   try{
-   if(await follow(chat))queueIdle(chat)
+   if(await follow(chat)){
+    if(typeof window!=='undefined')window.dispatchEvent(new Event('st-memory:batch-finished'))
+    queueIdle(chat)
+   }
   }catch(e){
    console.warn('ST Memory',e.message)
+   if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('st-memory:batch-finished',{detail:e.message}))
    if(left>1&&scope(context())===chat)queueIdle(chat,left-1)
   }
  },4000)
@@ -403,7 +407,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-head"><div class="stm-title">长期记忆</div></div>
  <div class="stm-meta"><span role="status"></span><span>本轮 <b id="stm-tokens">0</b> tokens</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.9</span><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.10</span><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
@@ -508,7 +512,8 @@ function mount(){
  <label>自动召回<input type="checkbox" name="recall"></label>
  <details id="stm-api"><summary>提取模型与召回设置</summary>
  <label>模型来源<select name="mode"><option value="local">纯本地 · 手动分类</option><option value="st">跟随酒馆</option><option value="api">独立 API</option></select></label>
- <label>提取间隔（轮，按两条计）<input type="number" name="interval" min="1" max="20"></label>
+ <label>每批最多提取（轮，1 轮约 2 条）<input type="number" name="interval" min="1" max="20"></label>
+ <p>建议 10 轮；每批仍受 24000 字原文上限保护。修改后点「保存设置」。</p>
  <label>单批输出上限<input type="number" name="output" min="256" max="4000"></label>
  <label>注入上限（Tokens）<input type="number" name="budget" min="128" max="3200"></label>
  <label>关键词召回<input type="checkbox" name="keywords"></label>
@@ -856,7 +861,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.9 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.10 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
@@ -871,6 +876,12 @@ function mount(){
  const update=el('[data-update]'),feedback=el('[data-update-status]')
  const changed=new WeakSet()
  root.addEventListener('input',e=>changed.add(e.target))
+ window.addEventListener('st-memory:batch-finished',event=>{
+  if(dialog.open&&loaded===scope(context())){
+   if(event.detail)el('[data-report]').textContent='自动提取失败 · '+event.detail
+   else load()
+  }
+ })
  if(eventTypes.GENERATION_STARTED)eventSource.on(eventTypes.GENERATION_STARTED,()=>{generating=true;clearTimeout(idleTimer)})
  for(const name of ['GENERATION_ENDED','GENERATION_STOPPED']){
   if(eventTypes[name])eventSource.on(eventTypes[name],()=>{generating=false})
@@ -1305,6 +1316,7 @@ function mount(){
    progress()
    if(data.change)el('[data-chat-state]').textContent='上次同步 · '+data.change.kind+' · 第 '+(data.change.first+1)+' 楼起'
    const o=data.options
+   if(o.auto&&o.mode==='st'&&data.processed<data.n&&!job)queueIdle(chat)
    field('bbs').checked=!!o.bbs
    field('bbsInject').checked=!!o.bbsInject
    field('bbsAll').checked=!!o.bbsAll
@@ -1336,8 +1348,8 @@ function mount(){
    el('[data-version]').textContent=data.categories?'已提取至第 '+data.processed+' 条'+(data.failures?' · 失败 '+data.failures+' 次':''):'请在 Termux 更新后端并重启酒馆以启用分类记忆'
    el('#stm-api').hidden=!data.categories
    const backend=/^(\d+)\.(\d+)\.(\d+)$/.exec(data.backendVersion||'')
-   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<908)
-    el('[data-version]').textContent+=' · 请更新后端至 0.9.8 并重启酒馆'
+   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<910)
+    el('[data-version]').textContent+=' · 请更新后端至 0.9.10 并重启酒馆'
    if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){
@@ -1508,6 +1520,16 @@ function mount(){
   }))
  }
 
+ async function resumeAuto(){
+  const chat=scope(context())
+  if(!chat)return
+  try{
+   const cfg=await memoryAction(chat,'autoStatus')
+   if(scope(context())===chat&&cfg.auto&&cfg.mode==='st'&&cfg.processed<cfg.n)queueIdle(chat)
+  }catch(e){console.warn('ST Memory: 自动提取检查失败',e.message)}
+ }
+ setTimeout(resumeAuto,1000)
+
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
   nativeTicket++;nativeData=null;nativeChat=null;nativeDirty=false;nativeBox.value='';nativeStatus.textContent='';el('[data-native-list]').replaceChildren();el('[data-native-npcs]').replaceChildren();el('[data-native]').open=false
   catalogTicket++;el('[data-catalog-list]').replaceChildren();el('[data-repair]').replaceChildren();el('[data-chat-state]').textContent='待核对'
@@ -1532,6 +1554,7 @@ function mount(){
   el('[data-pages]').replaceChildren()
   for(const x of root.querySelectorAll('input'))if(x.type!=='checkbox')x.value=''
   if(dialog.open)load()
+  setTimeout(resumeAuto,1000)
  })
 }
 if(typeof document!=='undefined')mount()
