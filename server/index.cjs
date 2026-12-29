@@ -50,11 +50,12 @@ function cards(db,sql,transaction,state,prefs,native){
  CREATE INDEX IF NOT EXISTS npc_source ON npc_candidates(k,source);
  CREATE TABLE IF NOT EXISTS batches(k TEXT PRIMARY KEY,pos INTEGER,token TEXT,until INTEGER,fail INTEGER DEFAULT 0);
  UPDATE batches SET token=NULL,until=0;`)
- const failureReasons=new Map()
+ const failureReasons=new Map(),extractionWarnings=new Map()
  const cursor=k=>sql('SELECT * FROM batches WHERE k=?').get(k)||{pos:0,fail:0}
  const config=k=>({...defaults,...prefs(k)})
  function reset(k,i){
   failureReasons.delete(k)
+  extractionWarnings.delete(k)
   const overlap=sql('SELECT first FROM digests WHERE k=? AND level=1 AND stop>? ORDER BY stop LIMIT 1').get(k,i)
   if(overlap)i=Math.min(i,overlap.first)
   sql('DELETE FROM digests WHERE k=? AND stop>?').run(k,i)
@@ -219,6 +220,7 @@ function cards(db,sql,transaction,state,prefs,native){
   if(!token||token!==current.token)return false
   const [stop,,from]=token.split(':'),repeat=from!==undefined
   const start=repeat?Number(from):current.pos,end=Number(stop)
+  let skippedClosures=0,resolvedClosures=0
   try{
    const parsed=JSON.parse(text.trim().replace(/^\x60{3}(json)?/i,'').replace(/\x60{3}$/,''))
    const entries=Array.isArray(parsed)?parsed:parsed?.memories??parsed?.cards
@@ -231,23 +233,27 @@ function cards(db,sql,transaction,state,prefs,native){
      for(const key of ['source','weight']){
       if(typeof item?.[key]==='string'&&/^\d+$/.test(item[key]))item[key]=Number(item[key])
      }
-     if(!Number.isInteger(item.source)||item.source<start||item.source>=end)throw Error('第 '+(at+1)+' 项来源编号无效，应为 '+start+'—'+(end-1))
+     if(!Number.isInteger(item.source)||item.source<start||item.source>=end){
+      if(Object.hasOwn(item,'close')){skippedClosures++;continue}
+      throw Error('第 '+(at+1)+' 项来源编号无效，应为 '+start+'—'+(end-1))
+     }
      if(repeat){
-      if(Object.hasOwn(item,'close'))throw Error('补提旧楼层不能闭合伏笔')
+      if(Object.hasOwn(item,'close')){skippedClosures++;continue}
       if(['动态','摘要'].includes(item.layer))item.layer='长期'
      }
      if(Object.hasOwn(item,'close')){
       const {close,quote,reason,source}=item
-      if(!Number.isSafeInteger(close)||typeof quote!=='string'||quote.trim().length<4||typeof reason!=='string'||!reason.trim()||reason.length>600)throw Error('第 '+(at+1)+' 项伏笔闭合字段不完整')
+      if(!Number.isSafeInteger(close)||typeof quote!=='string'||quote.trim().length<4||typeof reason!=='string'||!reason.trim()||reason.length>600){skippedClosures++;continue}
       const row=sql('SELECT raw FROM lines WHERE k=? AND i=?').get(k,source)
       let original=row.raw
       try{const value=JSON.parse(original);if(Array.isArray(value))original=value[3]}catch{}
-      if(typeof original!=='string'||!original.includes(quote))throw Error('第 '+(at+1)+' 项伏笔引文不是来源楼层的连续原文')
+      if(typeof original!=='string'||!original.includes(quote)){skippedClosures++;continue}
       const card=sql('SELECT c.id FROM active_cards c JOIN candidates t ON c.id=t.id AND c.k=t.k AND c.version=t.version WHERE c.k=? AND c.id=? AND c.locked=0').get(k,close)
       if(card){
        sql('INSERT INTO endings VALUES(?,?,?,?)').run(close,k,reason.trim(),source)
        sql('UPDATE cards SET version=? WHERE id=?').run(randomUUID(),close)
-      }
+       resolvedClosures++
+      }else skippedClosures++
       continue
      }
      if(typeof item.body!=='string'||!item.body.trim())throw Error('第 '+(at+1)+' 项记忆正文缺失')
@@ -269,6 +275,8 @@ function cards(db,sql,transaction,state,prefs,native){
     sql('UPDATE batches SET pos=?,token=NULL,until=0,fail=? WHERE k=?').run(repeat?current.pos:end,repeat?current.fail:0,k)
    })
    failureReasons.delete(k)
+   if(skippedClosures)extractionWarnings.set(k,'曾跳过 '+skippedClosures+' 项证据不合格或未匹配的伏笔闭合，伏笔仍保持未闭合')
+   else if(resolvedClosures)extractionWarnings.delete(k)
    return true
   }catch(error){
    failureReasons.set(k,error instanceof SyntaxError?'模型输出不是合法 JSON':/^(第 \d+ 项|补提旧楼层|模型未返回可用的记忆数组)/.test(error.message)?error.message:'记忆结构不符合要求')
@@ -311,7 +319,7 @@ function cards(db,sql,transaction,state,prefs,native){
    sql('UPDATE cards SET version=? WHERE id=?').run(randomUUID(),id)
   })
  }
- return {chapter,chapterFinish,review,merge,deadline,upcoming:k=>sql("SELECT c.id,c.body,d.due FROM deadlines d JOIN active_cards c ON c.id=d.id WHERE c.k=? AND c.category IN ('剧情伏笔','承诺约定') ORDER BY due").all(k),overview,reset,resolve,put:(k,item)=>transaction(()=>put(k,item,true)),browse,claim,finish,recall,cursor,failure:k=>failureReasons.get(k)||'',
+ return {chapter,chapterFinish,review,merge,deadline,upcoming:k=>sql("SELECT c.id,c.body,d.due FROM deadlines d JOIN active_cards c ON c.id=d.id WHERE c.k=? AND c.category IN ('剧情伏笔','承诺约定') ORDER BY due").all(k),overview,reset,resolve,put:(k,item)=>transaction(()=>put(k,item,true)),browse,claim,finish,recall,cursor,failure:k=>failureReasons.get(k)||'',warning:k=>extractionWarnings.get(k)||'',
   counts:(k,status='all')=>sql("SELECT category,count(*) AS n FROM cards c LEFT JOIN endings e ON c.id=e.id WHERE c.k=? AND (?='all' OR (e.id IS NOT NULL)=(?='closed')) GROUP BY category").all(k,status,status),
   cancel:k=>sql('UPDATE batches SET token=NULL,until=0,fail=0 WHERE k=?').run(k)}
 }
@@ -551,7 +559,7 @@ exports.init=async router=>{
    if(!Number.isSafeInteger(offset)||offset<0)return res.sendStatus(400)
    const admin=!!req.user.profile.admin
    const m=store.memory
-   if(action==='autoStatus')return res.json({...store.state(k),auto:cfg.auto===true,mode:cfg.mode||'local',processed:m.cursor(k).pos,failure:m.failure(k)})
+   if(action==='autoStatus')return res.json({...store.state(k),auto:cfg.auto===true,mode:cfg.mode||'local',processed:m.cursor(k).pos,failure:m.failure(k),warning:m.warning(k)})
    if(action==='nativeRead')return res.json({...store.native.read(k),...store.state(k),history:store.native.history(k,offset),npcCandidates:store.npcCandidates(k)})
    if(action==='nativeVersion'){
     if(!Number.isSafeInteger(req.body.id))return res.sendStatus(400)
@@ -703,7 +711,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),backendVersion:'0.9.13',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),backendVersion:'0.9.14',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,warning:m.warning(k),admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))

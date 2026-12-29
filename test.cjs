@@ -155,14 +155,17 @@ test('伏笔闭合、证据核验、检索隔离、回退和手动重开',t=>{
  t.after(()=>db.close())
  const k='x',m=db.memory
  db.save(k,{mode:'st',auto:true,interval:1})
- const {rev}=db.sync(k,{rev:'',start:0,rows:['谁留下了银钥匙','疑问','真相是林夏留下的','4','5','6']})
+ const {rev}=db.sync(k,{rev:'',start:0,rows:['谁留下了银钥匙','疑问','真相是林夏留下的','4','林夏再次承认','6']})
  const finish=entries=>m.finish(k,m.claim(k).token,JSON.stringify(entries))
  assert.ok(finish([{category:'剧情伏笔',body:'银钥匙主人未知',weight:4,source:0}]))
  const card=m.browse(k)[0]
  const close={close:card.id,source:2,quote:'不存在的句子',reason:'林夏留下银钥匙'}
- assert.equal(finish([close]),false)
- assert.equal(m.cursor(k).pos,2)
- assert.ok(finish([{...close,quote:'林夏留下的'}]))
+ assert.equal(finish([close]),true)
+ assert.equal(m.cursor(k).pos,4)
+ assert.match(m.warning(k),/跳过 1 项/)
+ assert.equal(m.browse(k,'','',0,'active').length,1)
+ assert.ok(finish([{...close,source:4,quote:'林夏再次承认'}]))
+ assert.equal(m.warning(k),'')
  assert.equal(m.browse(k,'','林夏',0,'closed').length,1)
  assert.equal(m.browse(k,'','',0,'active').length,0)
  assert.equal(db.recall(k,'银钥匙').cards.length,0)
@@ -620,6 +623,20 @@ test('模型无效输出说明原因，合法空结果推进原文游标',t=>{
  assert.equal(db.memory.finish(k,batch.token,'[]'),true)
  assert.equal(db.memory.cursor(k).pos,1)
  assert.equal(db.memory.failure(k),'')
+})
+test('无效伏笔引文不闭合旧卡，也不阻断同批其他记忆',t=>{
+ const db=plugin.open(':memory:'),k='bad-close',m=db.memory
+ t.after(()=>db.close())
+ db.save(k,{mode:'st',auto:true,interval:1})
+ db.sync(k,{rev:'',start:0,rows:['钥匙主人未知','等待','林夏到了','新事件']})
+ let batch=m.claim(k)
+ assert.ok(m.finish(k,batch.token,JSON.stringify([{category:'剧情伏笔',body:'钥匙主人未知',source:0,weight:4}])))
+ const card=m.browse(k)[0]
+ batch=m.claim(k)
+ assert.ok(m.finish(k,batch.token,JSON.stringify([{close:card.id,source:2,quote:'模型编造的引文',reason:'已揭晓'},{category:'重要事件',body:'林夏到了',source:2,weight:3}])))
+ assert.equal(m.cursor(k).pos,4)
+ assert.equal(m.browse(k,'','',0,'active').length,2)
+ assert.match(m.warning(k),/跳过 1 项/)
 })
 test('新聊天默认每批最多十轮且保留字符预算',t=>{
  const db=plugin.open(':memory:'),k='larger-batch'
