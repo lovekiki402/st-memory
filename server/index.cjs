@@ -226,22 +226,23 @@ function cards(db,sql,transaction,state,prefs,native){
    transaction(()=>{
     let summarized=false
     const names=[]
-    for(const item of entries){
+    for(const [at,item] of entries.entries()){
+     if(!item||typeof item!=='object'||Array.isArray(item))throw Error('第 '+(at+1)+' 项不是记忆对象')
      for(const key of ['source','weight']){
       if(typeof item?.[key]==='string'&&/^\d+$/.test(item[key]))item[key]=Number(item[key])
      }
-     if(!Number.isInteger(item.source)||item.source<start||item.source>=end)throw Error('来源楼层编号不在本批范围')
+     if(!Number.isInteger(item.source)||item.source<start||item.source>=end)throw Error('第 '+(at+1)+' 项来源编号无效，应为 '+start+'—'+(end-1))
      if(repeat){
-      if(Object.hasOwn(item,'close'))throw Error()
+      if(Object.hasOwn(item,'close'))throw Error('补提旧楼层不能闭合伏笔')
       if(['动态','摘要'].includes(item.layer))item.layer='长期'
      }
      if(Object.hasOwn(item,'close')){
       const {close,quote,reason,source}=item
-      if(!Number.isSafeInteger(close)||typeof quote!=='string'||quote.trim().length<4||typeof reason!=='string'||!reason.trim()||reason.length>600)throw Error()
+      if(!Number.isSafeInteger(close)||typeof quote!=='string'||quote.trim().length<4||typeof reason!=='string'||!reason.trim()||reason.length>600)throw Error('第 '+(at+1)+' 项伏笔闭合字段不完整')
       const row=sql('SELECT raw FROM lines WHERE k=? AND i=?').get(k,source)
       let original=row.raw
       try{const value=JSON.parse(original);if(Array.isArray(value))original=value[3]}catch{}
-      if(typeof original!=='string'||!original.includes(quote))throw Error()
+      if(typeof original!=='string'||!original.includes(quote))throw Error('第 '+(at+1)+' 项伏笔引文不是来源楼层的连续原文')
       const card=sql('SELECT c.id FROM active_cards c JOIN candidates t ON c.id=t.id AND c.k=t.k AND c.version=t.version WHERE c.k=? AND c.id=? AND c.locked=0').get(k,close)
       if(card){
        sql('INSERT INTO endings VALUES(?,?,?,?)').run(close,k,reason.trim(),source)
@@ -249,14 +250,16 @@ function cards(db,sql,transaction,state,prefs,native){
       }
       continue
      }
+     if(typeof item.body!=='string'||!item.body.trim())throw Error('第 '+(at+1)+' 项记忆正文缺失')
      if(item.category==='人物档案'&&item.npcName!==undefined){
       const name=item.npcName
       const raw=sql('SELECT raw FROM lines WHERE k=? AND i=?').get(k,item.source)?.raw
-      if(typeof name!=='string'||!name.trim()||name.length>80||!raw?.includes(name.trim()))throw Error()
+      if(typeof name!=='string'||!name.trim()||name.length>80||!raw?.includes(name.trim()))throw Error('第 '+(at+1)+' 项人物姓名未见于来源楼层原文')
       sql('INSERT OR IGNORE INTO npc_candidates VALUES(?,?,?)').run(k,name.trim(),item.source)
       if(!repeat)names.push({name:name.trim(),body:item.body.trim(),source:item.source})
      }
-     const id=put(k,item,false,end-1)
+     let id
+     try{id=put(k,item,false,end-1)}catch(error){if(error.message==='invalid card')throw Error('第 '+(at+1)+' 项分类、层级、权重或正文格式不符合要求');throw error}
      if(id&&!summarized&&item.layer==='摘要'&&item.category!=='秘密记忆'){
       summarize(k,start,end,id,item.body.trim())
       summarized=true
@@ -268,7 +271,7 @@ function cards(db,sql,transaction,state,prefs,native){
    failureReasons.delete(k)
    return true
   }catch(error){
-   failureReasons.set(k,error instanceof SyntaxError?'模型输出不是合法 JSON':error.message==='invalid card'?'分类、层级、权重或正文格式不符合要求':error.message==='来源楼层编号不在本批范围'||error.message==='模型未返回可用的记忆数组，或超过 60 项'?error.message:'记忆结构不符合要求')
+   failureReasons.set(k,error instanceof SyntaxError?'模型输出不是合法 JSON':/^(第 \d+ 项|补提旧楼层|模型未返回可用的记忆数组)/.test(error.message)?error.message:'记忆结构不符合要求')
    sql('UPDATE batches SET token=NULL,until=0,fail=fail+? WHERE k=?').run(repeat?0:1,k)
    return false
   }
@@ -700,7 +703,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),backendVersion:'0.9.12',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),backendVersion:'0.9.13',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))

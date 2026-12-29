@@ -410,7 +410,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-head"><div class="stm-title">长期记忆</div></div>
  <div class="stm-meta"><span role="status"></span><span id="stm-injection">本页尚未生成</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.12</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.13</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <details data-diagnostic><summary>性能诊断（可关闭）</summary>
@@ -872,7 +872,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.12 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.13 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
@@ -1359,8 +1359,8 @@ function mount(){
    el('[data-version]').textContent=data.categories?'已提取至第 '+data.processed+' 条'+(data.failures?' · 失败 '+data.failures+' 次':''):'请在 Termux 更新后端并重启酒馆以启用分类记忆'
    el('#stm-api').hidden=!data.categories
    const backend=/^(\d+)\.(\d+)\.(\d+)$/.exec(data.backendVersion||'')
-   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<912)
-    el('[data-version]').textContent+=' · 请更新后端至 0.9.12 并重启酒馆'
+   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<913)
+    el('[data-version]').textContent+=' · 请更新后端至 0.9.13 并重启酒馆'
    if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){

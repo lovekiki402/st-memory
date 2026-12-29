@@ -524,6 +524,7 @@ test('模型从正文识别 NPC 候选，拒绝猜名并在改写后撤销',t=>{
  assert.equal(db.native.read(k).current,null)
  batch=m.claim(k,true)
  assert.equal(m.finish(k,batch.token,JSON.stringify([{...item,npcName:'虚构人'}])),false)
+ assert.match(m.failure(k),/人物姓名未见于来源楼层原文/)
  assert.deepEqual(db.npcCandidates(k),[])
 })
 
@@ -612,6 +613,9 @@ test('模型无效输出说明原因，合法空结果推进原文游标',t=>{
  let batch=db.memory.claim(k)
  assert.equal(db.memory.finish(k,batch.token,'not json'),false)
  assert.equal(db.memory.failure(k),'模型输出不是合法 JSON')
+ batch=db.memory.claim(k,true)
+ assert.equal(db.memory.finish(k,batch.token,JSON.stringify([{category:'重要事件',body:'测试',weight:4,source:99}])),false)
+ assert.match(db.memory.failure(k),/来源编号无效/)
  batch=db.memory.claim(k,true)
  assert.equal(db.memory.finish(k,batch.token,'[]'),true)
  assert.equal(db.memory.cursor(k).pos,1)
