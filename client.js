@@ -247,7 +247,11 @@ if(typeof window!=='undefined'&&window.addEventListener){
 function normalizeBatch(text){
  if(typeof text!=='string')return ''
  try{
-  const result=JSON.parse(text.trim().replace(/^\x60{3}(json)?/i,'').replace(/\x60{3}$/,''))
+  let payload=text.trim().replace(/^<think>[\s\S]*?<\/think>\s*/i,'')
+  const fences=[...payload.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/gi)]
+  // Only unwrap one complete JSON block; never repair truncated JSON or guess between candidates.
+  if(fences.length===1&&!payload.replace(fences[0][0],'').includes('```'))payload=fences[0][1]
+  const result=JSON.parse(payload)
   const rows=Array.isArray(result)?result:result?.memories??result?.cards
   if(!Array.isArray(rows))return text
   for(const item of rows){
@@ -258,6 +262,18 @@ function normalizeBatch(text){
   return JSON.stringify(rows)
  }catch{return text}
 }
+function modelFailure(error){
+ const raw=typeof error==='string'?error:error?.message||error?.error?.message||error?.error||''
+ const detail=String(raw).replace(/Bearer\s+\S+/gi,'Bearer [已隐藏]').replace(/sk-[\w-]+/g,'[已隐藏]').replace(/https?:\/\/\S+/g,'[接口地址已隐藏]').slice(0,300)
+ if(error?.name==='AbortError'||/cancelled|canceled|aborted/i.test(detail))return '提取请求被取消或中断，进度未推进'+(detail?'：'+detail:'')
+ if(/No message generated/i.test(detail))return '提取模型未返回可用正文，进度未推进；请检查提取输出长度与模型响应：'+detail
+ return '提取模型调用失败，进度未推进：'+(detail||'酒馆未提供错误详情')
+}
+async function generateMemory(prompt,rows,output){
+ try{
+  return await context().generateRaw({systemPrompt:prompt,prompt:JSON.stringify(rows),responseLength:output,trimNames:false})
+ }catch(error){throw Error(modelFailure(error))}
+}
 async function follow(chat,force=false,range){
  if(extracting||scope(context())!==chat)return false
  extracting=true
@@ -266,10 +282,10 @@ async function follow(chat,force=false,range){
   if(!batch)return false
   let text=''
   try{
-   if(scope(context())===chat)text=await context().generateRaw({systemPrompt:batch.prompt+' 来源编号使用每行实际的 i，禁止从零重新编号。只输出数组，不加解释或思考过程。',prompt:JSON.stringify(batch.rows),responseLength:batch.output,trimNames:false})
+   if(scope(context())===chat)text=await generateMemory(batch.prompt+' 来源编号使用每行实际的 i，禁止从零重新编号。只输出数组，不加解释或思考过程。',batch.rows,batch.output)
   }catch(error){
    await memoryAction(chat,'finish',{token:batch.token,text:''}).catch(()=>{})
-   throw Error('酒馆模型调用失败，请检查当前连接')
+   throw error
   }
   try{await memoryAction(chat,'finish',{token:batch.token,text:normalizeBatch(text)})}
   catch(error){
@@ -411,7 +427,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-head"><div class="stm-title">长期记忆</div></div>
  <div class="stm-meta"><span role="status"></span><span id="stm-injection">本页尚未生成</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.16</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.17</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <div role="status" data-extract-warning></div>
@@ -874,7 +890,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.16 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.17 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
@@ -1110,7 +1126,7 @@ function mount(){
     job=result.job
     if(chat!==scope(context()))return
     extracting=true
-    text=await context().generateRaw({systemPrompt:job.prompt,prompt:JSON.stringify(job.rows),responseLength:job.output,trimNames:false})
+    text=await generateMemory(job.prompt,job.rows,job.output)
    }
    if(chat!==scope(context()))return
    const parsed=JSON.parse(text.trim().replace(/^`{3}(json)?/i,'').replace(/`{3}$/, ''))

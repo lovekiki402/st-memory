@@ -15,7 +15,7 @@ with sync_playwright() as p:
  page.set_content('<main></main>')
  page.evaluate('''()=>{
   window.calls=0;window.handlers={};
-  window.c={chat:[{name:'NPC',is_user:false,mes:'图书馆'}],characters:[{avatar:'a',name:'NPC'}],characterId:0,chatId:'x',eventSource:{on:(n,f)=>(handlers[n]??=[]).push(f)},eventTypes:{CHAT_CHANGED:'changed'},getRequestHeaders:()=>({}),setExtensionPrompt(){},generateRaw:async()=>{calls++;return JSON.stringify([{category:'场景记忆',body:'图书馆',weight:3,layer:'摘要',source:0}])}};
+  window.c={chat:[{name:'NPC',is_user:false,mes:'图书馆'}],characters:[{avatar:'a',name:'NPC'}],characterId:0,chatId:'x',eventSource:{on:(n,f)=>(handlers[n]??=[]).push(f)},eventTypes:{CHAT_CHANGED:'changed'},getRequestHeaders:()=>({}),setExtensionPrompt(){},generateRaw:async()=>{calls++;return '以下为提取结果：\\n```json\\n'+JSON.stringify([{category:'场景记忆',body:'图书馆',weight:3,layer:'摘要',source:0}])+'\\n```'}};
   window.SillyTavern={getContext:()=>c};
   window.fetch=async(url,options)=>{const result=await backendRequest(JSON.parse(options.body));return {ok:result.status===200,status:result.status,json:async()=>result.data}};
  }''')
