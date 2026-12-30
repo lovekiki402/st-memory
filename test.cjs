@@ -585,6 +585,22 @@ test('后台 API 单条积压即可进入自动队列',t=>{
  db.sync(k,{rev:'',start:0,rows:['一条新消息']})
  assert.equal(db.next(),k)
 })
+test('自动层级兼容明确别名，固定降为长期，未知层级不推进',t=>{
+ const db=plugin.open(':memory:'),k='layer-alias',m=db.memory
+ t.after(()=>db.close())
+ db.save(k,{mode:'st',auto:true,interval:1})
+ db.sync(k,{rev:'',start:0,rows:['人物事实','另一条']})
+ let batch=m.claim(k)
+ assert.equal(m.finish(k,batch.token,JSON.stringify([{category:'人物档案',body:'人物事实',weight:4,source:0,layer:'章节'}])),false)
+ assert.match(m.failure(k),/章节/)
+ assert.equal(m.cursor(k).pos,0)
+ batch=m.claim(k,true)
+ assert.match(batch.prompt,/layer 只能是/)
+ assert.ok(m.finish(k,batch.token,JSON.stringify([{category:'人物档案',body:'人物事实',weight:4,source:0,layer:' fixed '}])) )
+ const card=m.browse(k)[0]
+ assert.equal(card.layer,'长期')
+ assert.equal(card.locked,0)
+})
 test('备份恢复后的新聊天分区可继承原文一致的旧记忆，旧分区保留',t=>{
  const db=plugin.open(':memory:')
  t.after(()=>db.close())
