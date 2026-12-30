@@ -194,7 +194,7 @@ test('三级摘要只覆盖完整批次，回退撤销上层，连续失败暂�
  for(let i=0;i<3;i++)assert.equal(m.finish(k,m.claim(k).token,'invalid'),false)
  assert.equal(m.claim(k),null)
  assert.ok(submit(270,true))
- assert.deepEqual(m.recall(k,'').ranges,[[0,250],[260,280]])
+ assert.deepEqual(m.recall(k,'').ranges,[[0,250],[260,271]])
  assert.deepEqual(m.recall('other','').ranges,[])
  db.sync(k,{rev,start:249,rows:['重写']})
  assert.deepEqual(m.overview(k).map(x=>x.n),[24,4])
