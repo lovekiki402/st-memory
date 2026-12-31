@@ -730,3 +730,18 @@ test('柏宝书零分与积极评价矛盾时用明确关系演化数值校准',
  assert.equal(role.affection_system.affection_score,35.2)
  assert.match(role.affection_system.recent_causal_scale[0].change,/未校准/)
 })
+test('账号默认设置跨卡持久化，保留旧配置并隔离账号',()=>{
+ const fs=require('fs'),file=require('os').tmpdir()+'/'+require('crypto').randomUUID()+'.sqlite'
+ let db=plugin.open(file)
+ const a=JSON.stringify(['alice','card-a']),b=JSON.stringify(['alice','card-b']),other=JSON.stringify(['bob','card-a'])
+ try{
+  db.save(b,{prompt:'旧提示词',bbsActor:'乙'})
+  db.save(a,{prompt:'自定义提示词',mode:'st',auto:true,output:3000,bbsActor:'甲'})
+  assert.equal(db.prefs(b).prompt,'自定义提示词')
+  assert.equal(db.prefs(b).bbsActor,'乙')
+  assert.equal(db.prefs(other).prompt,undefined)
+  db.close();db=plugin.open(file)
+  assert.equal(db.prefs(b).output,3000)
+  assert.equal(db.prefs(b).prompt,'自定义提示词')
+ }finally{db.close();fs.unlinkSync(file)}
+})

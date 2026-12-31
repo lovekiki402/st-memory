@@ -25,6 +25,12 @@ with sync_playwright() as p:
  page.evaluate("async()=>memoryAction(scope(c),undefined,{rev:'',start:0,rows:c.chat.map(encode),query:''})")
  ball=page.locator('#stm-launch')
  assert ball.is_visible()
+ page.add_style_tag(content='html{transform:translateZ(0)} #theme-cover{position:fixed;inset:0;background:white;z-index:2147483647}')
+ page.evaluate('''()=>{const cover=document.createElement('div');cover.id='theme-cover';document.body.append(cover)}''')
+ assert page.evaluate("document.querySelector('#stm-launch-host').matches(':popover-open')")
+ point=ball.bounding_box()
+ assert page.evaluate("([x,y])=>document.elementFromPoint(x,y)?.id==='stm-launch-host'",[point['x']+30,point['y']+30])
+ page.evaluate("document.querySelector('#theme-cover').remove()")
  before=ball.bounding_box()
  assert before['x']<30
  page.mouse.move(before['x']+20,before['y']+20)

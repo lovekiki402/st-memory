@@ -345,6 +345,7 @@ function open(file){
  CREATE TABLE IF NOT EXISTS bbs_log(id INTEGER PRIMARY KEY,k TEXT,stamp INTEGER,anchor TEXT,field TEXT,prior TEXT,value TEXT);
  CREATE INDEX IF NOT EXISTS bbs_recent ON bbs_log(k,id);
  CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,json TEXT);
+ CREATE TABLE IF NOT EXISTS account_prefs(owner TEXT PRIMARY KEY,json TEXT);
  CREATE TABLE IF NOT EXISTS chats(k TEXT PRIMARY KEY, rev TEXT,n INTEGER);
  CREATE TABLE IF NOT EXISTS lines(k TEXT,i INTEGER,raw TEXT,note TEXT,tries INTEGER DEFAULT 0,PRIMARY KEY(k,i));
  CREATE INDEX IF NOT EXISTS pending ON lines(tries) WHERE note IS NULL AND tries<3;
@@ -395,7 +396,12 @@ function open(file){
   const read=sql("SELECT i,COALESCE(NULLIF(note,''),substr(raw,1,320)) AS text FROM lines l WHERE k=? AND i=? AND NOT EXISTS(SELECT 1 FROM cards c WHERE c.k=l.k AND c.source=l.i AND (c.category='秘密记忆' OR EXISTS(SELECT 1 FROM endings e WHERE e.id=c.id)))")
   return [...scores].sort((a,b)=>b[1]-a[1]||b[0]-a[0]).slice(0,8).map(([i])=>read.get(k,i)).filter(Boolean)
  }
- const prefs=k=>JSON.parse(sql('SELECT json FROM prefs WHERE k=?').get(k)?.json||'{}')
+ const owner=k=>{try{const parts=JSON.parse(k);return Array.isArray(parts)&&parts.length===2&&typeof parts[0]==='string'?parts[0]:null}catch{return null}}
+ const prefs=k=>{
+  const local=JSON.parse(sql('SELECT json FROM prefs WHERE k=?').get(k)?.json||'{}')
+  const shared=JSON.parse(sql('SELECT json FROM account_prefs WHERE owner=?').get(owner(k))?.json||'{}')
+  return {...local,...shared}
+ }
  function variables(k,values){
   if(!values||Array.isArray(values)||typeof values!=='object'||!Object.keys(values).length||Object.keys(values).length>300||
      Object.entries(values).some(([field,value])=>!/^(时间|地点|主角|人物|物品|计划)( · .+)?$/u.test(field)||
@@ -417,7 +423,13 @@ function open(file){
   })
  }
  function save(k,value){
-  sql('INSERT OR REPLACE INTO prefs VALUES(?,?)').run(k,JSON.stringify(value))
+  transaction(()=>{
+   sql('INSERT OR REPLACE INTO prefs VALUES(?,?)').run(k,JSON.stringify(value))
+   if(owner(k)!==null){
+    const {bbsActor,...shared}=value
+    sql('INSERT OR REPLACE INTO account_prefs VALUES(?,?)').run(owner(k),JSON.stringify(shared))
+   }
+  })
  }
  function textExport(k,markdown=false){
   const clean=value=>String(value||'').replace(/<\/?(?:details|summary|p|br)\b[^>]*>/gi,'\n')
@@ -550,7 +562,7 @@ function open(file){
   const kind=!old.rev?'新存档':first<Math.min(old.n,rows.length)?'重写':rows.length<old.n?'回退':rows.length>old.n?'继续聊天':'重新打开旧聊天'
   return {...old,first,total:rows.length,kind}
  }
- return {textExport,npcCandidates:k=>sql('SELECT name,min(source) AS source FROM npc_candidates WHERE k=? GROUP BY name ORDER BY source DESC LIMIT 100').all(k),native,catalog,canInherit,inherit,audit,change:k=>sql('SELECT kind,first,stamp FROM chat_changes WHERE k=?').get(k),memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT p.k FROM prefs p WHERE json_extract(p.json, '$.auto')=1 AND json_extract(p.json,'$.mode')='api' AND EXISTS(SELECT 1 FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE c.k=p.k AND ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=1) LIMIT 1").get()?.k,state,sync,search,work,close:()=>db.close()}
+ return {textExport,npcCandidates:k=>sql('SELECT name,min(source) AS source FROM npc_candidates WHERE k=? GROUP BY name ORDER BY source DESC LIMIT 100').all(k),native,catalog,canInherit,inherit,audit,change:k=>sql('SELECT kind,first,stamp FROM chat_changes WHERE k=?').get(k),memory,recall,variables,lastSync:k=>sql('SELECT stamp FROM bbs_sync WHERE k=?').get(k)?.stamp||0,changes,backup:file=>sql("VACUUM INTO ?").run(file),prefs,save,list,edit,rebuild,next:()=>sql("SELECT c.k FROM chats c LEFT JOIN batches b ON b.k=c.k WHERE ifnull(b.fail,0)<3 AND ifnull(b.until,0)<=unixepoch()*1000 AND c.n-ifnull(b.pos,0)>=1").all().find(({k})=>{const cfg=prefs(k);return cfg.auto&&cfg.mode==='api'})?.k,state,sync,search,work,close:()=>db.close()}
 }
 exports.open=open
 let store,timer,busy=false,idleAfter=0
@@ -695,7 +707,7 @@ exports.init=async router=>{
      if(url!==cfg.url||key)cfg.key=key
      Object.assign(cfg,{url,model})
     }
-    const {mode=cfg.mode||'local',interval=defaults.interval,output=2000,budget=defaults.budget,trim=cfg.trim??true,keep=cfg.keep??defaults.keep,prompt=defaults.prompt,keywords=true,weighted=true}=req.body
+    const {mode=cfg.mode||'local',interval=defaults.interval,output=2000,budget=defaults.budget,trim=cfg.trim??true,keep=cfg.keep??defaults.keep,prompt=cfg.prompt??defaults.prompt,keywords=true,weighted=true}=req.body
     const range=(n,a,b)=>Number.isInteger(n)&&n>=a&&n<=b
     if(typeof trim!=='boolean'||!range(keep,4,200)||!['local','api','st'].includes(mode)||!range(interval,1,20)||!range(output,256,4000)||!range(budget,128,3200)||
      typeof prompt!=='string'||prompt.length>3000||typeof keywords!=='boolean'||typeof weighted!=='boolean'||
@@ -723,7 +735,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),backendVersion:'0.9.16',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,warning:m.warning(k),admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),backendVersion:'0.9.18',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,warning:m.warning(k),admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))
