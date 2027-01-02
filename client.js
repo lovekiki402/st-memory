@@ -33,7 +33,7 @@ const diagnostics=(()=>{
 })()
 const batchSize=20
 const encode=m=>JSON.stringify([m.name,m.is_user,m.swipe_id,m.mes])
-let verifiedChat=null,saved,epoch=0,job=null,dirtyFrom=Infinity,pausedChat=null
+let verifiedChat=null,saved,epoch=0,syncRevision=0,job=null,dirtyFrom=Infinity,pausedChat=null
 function stopImport(){
  if(job)job.stop=true
 }
@@ -43,7 +43,7 @@ function invalidate(){
  set('')
 }
 const {eventSource,eventTypes}=context()
-for(const name of ['CHAT_CHANGED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED','MESSAGE_SWIPED']){
+for(const name of ['CHAT_CHANGED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED','MESSAGE_SWIPED','MESSAGE_RECEIVED']){
  if(eventTypes[name])eventSource.on(eventTypes[name],index=>{
   if(name==='CHAT_CHANGED')diagnostics.switched()
   stopImport()
@@ -51,6 +51,7 @@ for(const name of ['CHAT_CHANGED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DE
   dirtyFrom=name==='CHAT_CHANGED'?Infinity:Math.min(dirtyFrom,floor)
   verifiedChat=null
   invalidate()
+  syncRevision++
   scheduleSync(name==='MESSAGE_DELETED')
  })
 }
@@ -59,10 +60,10 @@ let syncTimer,syncRunning=false
 function scheduleSync(allowEmpty=false){
  if(typeof window==='undefined')return
  clearTimeout(syncTimer)
- const chat=scope(context()),ticket=epoch
+ const chat=scope(context()),ticket=syncRevision
  if(!chat)return
  syncTimer=setTimeout(async()=>{
-  if(scope(context())!==chat||ticket!==epoch)return
+  if(scope(context())!==chat||ticket!==syncRevision)return
   if(generating||extracting||job||syncRunning){scheduleSync(allowEmpty);return}
   const rows=context().chat.map(encode)
   // An empty chat during loading is not evidence that the user deleted all messages.
@@ -72,10 +73,11 @@ function scheduleSync(allowEmpty=false){
    const cfg=await memoryAction(chat,'autoStatus')
    if(cfg.record===false)return
    const check=await memoryAction(chat,'audit',{rows})
-   if(scope(context())!==chat||ticket!==epoch||JSON.stringify(context().chat.map(encode))!==JSON.stringify(rows))return
+   if(scope(context())!==chat||ticket!==syncRevision)return
+   if(JSON.stringify(context().chat.map(encode))!==JSON.stringify(rows)){scheduleSync(allowEmpty);return}
    if(check.first!==rows.length||check.n!==rows.length){
     const result=await memoryAction(chat,'repair',{rev:check.rev,rows})
-    if(scope(context())!==chat||ticket!==epoch)return
+    if(scope(context())!==chat||ticket!==syncRevision)return
     saved={chat,rev:result.rev,n:result.n}
    }
    verifiedChat=chat;dirtyFrom=Infinity
@@ -462,7 +464,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-head"><div class="stm-title">长期记忆</div></div>
  <div class="stm-meta"><span role="status"></span><span id="stm-injection">本页尚未生成</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.20</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.21</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <div role="status" data-extract-warning></div>
@@ -934,7 +936,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.20 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.21 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
@@ -951,13 +953,13 @@ function mount(){
  root.addEventListener('input',e=>changed.add(e.target))
  window.addEventListener('st-memory:batch-finished',event=>{
   if(dialog.open&&loaded===scope(context())){
-   if(event.detail)el('[data-report]').textContent='自动提取失败 · '+event.detail
+   if(event.detail)el('[data-report]').textContent='后台任务 · '+event.detail
    else load()
   }
  })
- if(eventTypes.GENERATION_STARTED)eventSource.on(eventTypes.GENERATION_STARTED,()=>{generating=true;clearTimeout(idleTimer)})
+ if(eventTypes.GENERATION_STARTED)eventSource.on(eventTypes.GENERATION_STARTED,(_type,_options,dryRun)=>{if(dryRun)return;generating=true;clearTimeout(idleTimer)})
  for(const name of ['GENERATION_ENDED','GENERATION_STOPPED']){
-  if(eventTypes[name])eventSource.on(eventTypes[name],()=>{generating=false})
+  if(eventTypes[name])eventSource.on(eventTypes[name],()=>{generating=false;scheduleSync()})
  }
  function reloadWhenSafe(){
   const editing=[...root.querySelectorAll('input,textarea,select')].some(x=>changed.has(x))
@@ -1612,6 +1614,7 @@ function mount(){
  }
 
  async function resumeAuto(){
+  scheduleSync()
   const chat=scope(context())
   if(!chat)return
   try{

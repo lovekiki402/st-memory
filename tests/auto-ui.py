@@ -15,7 +15,7 @@ with sync_playwright() as p:
  page.set_content('<main></main>')
  page.evaluate('''()=>{
   window.calls=0;window.handlers={};
-  window.c={chat:[{name:'NPC',is_user:false,mes:'图书馆'}],characters:[{avatar:'a',name:'NPC'}],characterId:0,chatId:'x',eventSource:{on:(n,f)=>(handlers[n]??=[]).push(f)},eventTypes:{CHAT_CHANGED:'changed',MESSAGE_DELETED:'deleted',MESSAGE_SWIPED:'swiped'},getRequestHeaders:()=>({}),setExtensionPrompt(){},generateRaw:async()=>{calls++;return '以下为提取结果：\\n```json\\n'+JSON.stringify([{category:'场景记忆',body:'图书馆',weight:3,layer:'摘要',source:0}])+'\\n```'}};
+  window.c={chat:[{name:'NPC',is_user:false,mes:'图书馆'}],characters:[{avatar:'a',name:'NPC'}],characterId:0,chatId:'x',eventSource:{on:(n,f)=>(handlers[n]??=[]).push(f)},eventTypes:{CHAT_CHANGED:'changed',MESSAGE_DELETED:'deleted',MESSAGE_SWIPED:'swiped',GENERATION_STARTED:'started'},getRequestHeaders:()=>({}),setExtensionPrompt(){},generateRaw:async()=>{calls++;return '以下为提取结果：\\n```json\\n'+JSON.stringify([{category:'场景记忆',body:'图书馆',weight:3,layer:'摘要',source:0}])+'\\n```'}};
   window.SillyTavern={getContext:()=>c};
   window.fetch=async(url,options)=>{const result=await backendRequest(JSON.parse(options.body));return {ok:result.status===200,status:result.status,json:async()=>result.data}};
  }''')
@@ -30,12 +30,13 @@ with sync_playwright() as p:
  page.wait_for_function("!document.querySelector('fieldset').disabled")
  page.wait_for_function('calls===1',timeout=12000)
  page.wait_for_function("document.querySelector('[data-version]').textContent.includes('第 1 条')",timeout=12000)
+ page.evaluate("()=>{for(const f of handlers.started)f('normal',{},true)}")
  page.evaluate("()=>{c.chat=[];for(const f of handlers.deleted)f(0)}")
  page.wait_for_timeout(2200)
  assert page.evaluate("async()=> (await memoryAction(scope(c),'autoStatus')).n") == 0
  state=page.evaluate("async()=>memoryAction(scope(c),'cards')")
  assert not state['items'],state
- page.evaluate("()=>{c.chat=[{name:'NPC',is_user:false,mes:'新的正文'}];for(const f of handlers.swiped)f(0)}")
+ page.evaluate("()=>{c.chat=[{name:'NPC',is_user:false,mes:'新的正文'}];for(const f of handlers.swiped)f(0);epoch++}")
  page.wait_for_timeout(2200)
  assert page.evaluate("async()=> (await memoryAction(scope(c),'autoStatus')).n") == 1
  page.evaluate("()=>{c.chatId='new';c.chat=[];for(const f of handlers.changed)f()}")
