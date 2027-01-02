@@ -409,14 +409,16 @@ globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
   const budget=Math.min(result.budget||800,Math.floor(size/4))
   const live=result.bbs?readBook(c,result.bbsActor):null
   const latest=live?.complete&&result.bbsInject?Object.entries(live.values).map(([key,value])=>({layer:'当前变量优先',body:key+'：'+value})):[]
+  const nativeRows=!importing&&!result.paused&&result.n===total?(result.nativeVariables||[]):[]
+  if(nativeRows.length)block+=' 原生变量仅作叙事参考，不代表所有角色都知情；近期正文已明确改变的状态优先。'
   if(latest.length)block+=' 当前变量与旧记忆冲突时，以当前变量为准。'
-  const limits={'当前变量优先':1800,'固定':800,'动态':1200,'长期':3000,'摘要':1900,'章节':3700,'阶段':6100}
+  const limits={'原生变量':1800,'当前变量优先':1800,'固定':800,'动态':1200,'长期':3000,'摘要':1900,'章节':3700,'阶段':6100}
   const seen=new Set()
   let count=0,longCount=0
   const encoder=new TextEncoder()
   let remaining=budget*3-encoder.encode(block).length
   const accepted=[]
-  for(const {layer,body,stop} of [...latest,...(result.cards||[]),...result.hits.map(x=>({layer:'长期',body:x.text}))]){
+  for(const {layer,body,stop} of [...latest,...nativeRows,...(result.cards||[]),...result.hits.map(x=>({layer:'长期',body:x.text}))]){
    if(live?.safe&&!live.safe(body))continue
    if(seen.has(body)||layer==='长期'&&longCount>=12)continue
    const line='\n【'+layer+'】'+JSON.stringify(body)
@@ -424,7 +426,7 @@ globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
    if(bytes>limits[layer]||bytes>remaining)continue
    limits[layer]-=bytes
    remaining-=bytes
-   accepted.push({line,stop})
+   accepted.push({line,stop,layer})
    block+=line
    if(layer==='长期')longCount++
    seen.add(body)
@@ -442,7 +444,7 @@ globalThis.stMemoryRecall=async(messages,size,abort,type)=>{
   else count=0
   const through=Math.max(0,...accepted.map(x=>Number.isSafeInteger(x.stop)?x.stop:0))
   const removed=importing||!count||!through?0:trimContext(messages,c.chat,result,type,through)
-  metrics={chat,removed,count,tokens:count?tokens:0,ms:result.lookupMs}
+  metrics={chat,removed,count,nativeCount:count?accepted.filter(x=>x.layer==='原生变量').length:0,tokens:count?tokens:0,ms:result.lookupMs}
   renderMetrics()
 
  }catch(error){saved=null;console.warn('ST Memory: 本轮跳过记忆',error.message)}
@@ -455,7 +457,7 @@ function renderMetrics(){
  const current=metrics?.chat===scope(context())
  if(line)line.textContent=current?
   '本轮排除 '+metrics.removed+' 条 · 注入 '+metrics.count+' 条 / '+metrics.tokens+' tokens · 检索 '+(Number.isFinite(metrics.ms)?metrics.ms.toFixed(1)+' ms':'—'):'等待下一次生成'
- if(injected)injected.textContent=current?'本轮注入 '+metrics.count+' 条 / '+metrics.tokens+' tokens':(metrics?'当前聊天尚未生成':'本页尚未生成')
+ if(injected)injected.textContent=current?'本轮注入 '+metrics.count+' 条（原生变量 '+metrics.nativeCount+' 项）/ '+metrics.tokens+' tokens':(metrics?'当前聊天尚未生成':'本页尚未生成')
 }
 function mount(){
  const host=document.querySelector('#extensions_settings2')||document.querySelector('#extensions_settings')
@@ -464,7 +466,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-head"><div class="stm-title">长期记忆</div></div>
  <div class="stm-meta"><span role="status"></span><span id="stm-injection">本页尚未生成</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.21</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.22</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <div role="status" data-extract-warning></div>
@@ -575,6 +577,7 @@ function mount(){
  <label>单批输出上限<input type="number" name="output" min="256" max="4000"></label>
  <label>注入上限（Tokens）<input type="number" name="budget" min="128" max="3200"></label>
  <label>关键词召回<input type="checkbox" name="keywords"></label>
+ <label>注入原生变量（柏宝书注入开启时优先柏宝书）<input type="checkbox" name="nativeInject"></label>
  <label>重要性加权<input type="checkbox" name="weighted"></label>
  <label>提取提示词<textarea name="prompt" maxlength="3000"></textarea></label>
  <div data-endpoint>
@@ -936,7 +939,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.21 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.22 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
@@ -1394,6 +1397,7 @@ function mount(){
    if(o.auto&&o.mode==='st'&&data.processed<data.n&&!job)queueIdle(chat)
    field('bbs').checked=!!o.bbs
    field('bbsInject').checked=!!o.bbsInject
+   field('nativeInject').checked=o.nativeInject!==false
    field('bbsAll').checked=!!o.bbsAll
    if(typeof o.bbsAll==='boolean'){
     bookState(!o.bbs?'只读同步未开启':o.record===false?'请开启自动记录原文':'等待同步',data.lastSync)
@@ -1424,8 +1428,8 @@ function mount(){
    el('[data-extract-warning]').textContent=data.warning||''
    el('#stm-api').hidden=!data.categories
    const backend=/^(\d+)\.(\d+)\.(\d+)$/.exec(data.backendVersion||'')
-   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<919)
-    el('[data-version]').textContent+=' · 请更新后端至 0.9.19 并重启酒馆'
+   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<922)
+    el('[data-version]').textContent+=' · 请更新后端至 0.9.22 并重启酒馆'
    if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){

@@ -760,3 +760,25 @@ test('关系变量支持格式变体，删除和改写撤回原数值',()=>{
   assert.equal(db.native.read('x').current,null)
  }finally{db.close()}
 })
+test('原生变量注入遵守开关、柏宝书优先、秘密排除和回滚',()=>{
+ const db=plugin.open(':memory:')
+ try{
+  const s=db.sync('x',{rev:'',start:0,rows:['正文']})
+  db.native.save('x',{rev:s.rev,version:'',origin:'manual',values:{engine_meta:{current_location:'图书馆'},global_rules:{},protagonist:{},characters:{a:{name:'林夏',affection_system:{affection_score:20,last_change_reason:'秘密原因'},cognitive_boundary:{held_secrets:['秘密内容']}}}}})
+  assert.match(JSON.stringify(db.recall('x','').nativeVariables),/林夏 · 好感：20/)
+  assert.doesNotMatch(JSON.stringify(db.recall('x','').nativeVariables),/秘密/)
+  assert.deepEqual(db.recall('other','').nativeVariables,[])
+  db.save('x',{nativeInject:false});assert.deepEqual(db.recall('x','').nativeVariables,[])
+  db.save('x',{nativeInject:true,bbs:true,bbsInject:true});assert.deepEqual(db.recall('x','').nativeVariables,[])
+  db.save('x',{nativeInject:true})
+  db.sync('x',{rev:s.rev,start:0,rows:[]});assert.deepEqual(db.recall('x','').nativeVariables,[])
+ }finally{db.close()}
+})
+test('原生变量进入实际扩展提示词',async()=>{
+ let prompt=''
+ const c={characters:[{avatar:'a'}],characterId:0,chatId:'x',chat:rows.map(mes=>({mes})),eventSource:{on(){}},eventTypes:{},getRequestHeaders:()=>({}),setExtensionPrompt:(_,s)=>prompt=s,getTokenCountAsync:async()=>50}
+ const env={SillyTavern:{getContext:()=>c},AbortSignal,TextEncoder,console,fetch:async()=>({ok:true,json:async()=>({rev:'',n:5,hits:[],nativeVariables:[{layer:'原生变量',body:'林夏 · 好感：20'}]})})}
+ require('vm').runInNewContext(require('fs').readFileSync('client.js','utf8'),env)
+ await env.stMemoryRecall([],8192)
+ assert.match(prompt,/【原生变量】.*林夏 · 好感：20/)
+})

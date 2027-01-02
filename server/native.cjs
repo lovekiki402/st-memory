@@ -120,7 +120,26 @@ exports.open=(db,sql,transaction,state)=>{
   sql('INSERT INTO native_versions(k,version,floor,stamp,origin,json,active) VALUES(?,?,?,?,?,?,1)')
    .run(k,randomUUID(),floor,Date.now(),'relationship',json)
  }
- return {read,save,addCandidates,applyBond,
+ function injection(k){
+  const current=read(k).current
+  if(!current)return []
+  const values=current.values,rows=[]
+  const add=(field,value)=>{
+   if(value===undefined||value===null||value==='')return
+   if(typeof value!=='string'&&typeof value!=='number')return
+   rows.push({layer:'原生变量',body:field+'：'+String(value).slice(0,160)+'（来源版本楼层 '+(current.floor+1)+'）'})
+  }
+  add('故事时间',values.engine_meta.current_anchor_time)
+  add('地点',values.engine_meta.current_location)
+  for(const person of Object.values(values.characters).slice(0,20)){
+   if(!person.name)continue
+   add(person.name+' · 好感',person.affection_system?.affection_score)
+   add(person.name+' · 外在态度',person.affection_system?.outer_attitude)
+   add(person.name+' · 位置',person.current_location)
+  }
+  return rows
+ }
+ return {read,save,addCandidates,applyBond,injection,
   version:(k,id)=>{
    const row=sql('SELECT json,floor,active FROM native_versions WHERE k=? AND id=?').get(k,id)
    return row?{values:JSON.parse(row.json),floor:row.floor,active:row.active}:null
