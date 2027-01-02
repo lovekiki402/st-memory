@@ -462,7 +462,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-head"><div class="stm-title">长期记忆</div></div>
  <div class="stm-meta"><span role="status"></span><span id="stm-injection">本页尚未生成</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.19</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.20</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <div role="status" data-extract-warning></div>
@@ -599,10 +599,10 @@ function mount(){
  launchHost.id='stm-launch-host'
  // Use the top layer on supported mobile browsers to escape theme stacking and transforms.
  if(typeof launchHost.showPopover==='function')launchHost.setAttribute('popover','manual')
- launchHost.style.cssText='all:initial!important;margin:0!important;padding:0!important;border:0!important;overflow:visible!important;top:auto!important;position:fixed!important;left:8px!important;right:auto!important;bottom:18%!important;z-index:2147483646!important;width:62px!important;height:62px!important;display:block!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important'
+ launchHost.style.cssText='all:initial!important;margin:0!important;padding:0!important;border:0!important;overflow:visible!important;top:auto!important;position:fixed!important;left:8px!important;right:auto!important;bottom:18%!important;z-index:2147483646!important;width:44px!important;height:44px!important;display:block!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important'
  const launchRoot=launchHost.attachShadow({mode:'open'})
  const launchStyle=document.createElement('style')
- launchStyle.textContent='button{all:unset;box-sizing:border-box;display:flex;width:62px;height:62px;align-items:center;justify-content:center;border-radius:50%;background:#a9552a;color:white;border:2px solid #ffe4bd;font:600 12px/1.3 system-ui;text-align:center;white-space:pre-line;cursor:pointer;touch-action:none;box-shadow:0 4px 16px #0007}'
+ launchStyle.textContent='button{all:unset;box-sizing:border-box;display:flex;width:44px;height:44px;align-items:center;justify-content:center;border-radius:50%;background:#a9552a;color:white;border:2px solid #ffe4bd;font:600 12px/1.3 system-ui;text-align:center;white-space:pre-line;cursor:pointer;touch-action:none;box-shadow:0 4px 16px #0007}'
  launchRoot.append(launchStyle,launch)
  const dialog=document.createElement('dialog')
  dialog.id='stm-dialog'
@@ -934,7 +934,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.19 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.20 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
