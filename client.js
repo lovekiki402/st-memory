@@ -51,9 +51,43 @@ for(const name of ['CHAT_CHANGED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DE
   dirtyFrom=name==='CHAT_CHANGED'?Infinity:Math.min(dirtyFrom,floor)
   verifiedChat=null
   invalidate()
+  scheduleSync(name==='MESSAGE_DELETED')
  })
 }
 let apiChat,pendingChat,extracting=false,generating=false,idleTimer,metrics
+let syncTimer,syncRunning=false
+function scheduleSync(allowEmpty=false){
+ if(typeof window==='undefined')return
+ clearTimeout(syncTimer)
+ const chat=scope(context()),ticket=epoch
+ if(!chat)return
+ syncTimer=setTimeout(async()=>{
+  if(scope(context())!==chat||ticket!==epoch)return
+  if(generating||extracting||job||syncRunning){scheduleSync(allowEmpty);return}
+  const rows=context().chat.map(encode)
+  // An empty chat during loading is not evidence that the user deleted all messages.
+  if(!rows.length&&!allowEmpty)return
+  syncRunning=true
+  try{
+   const cfg=await memoryAction(chat,'autoStatus')
+   if(cfg.record===false)return
+   const check=await memoryAction(chat,'audit',{rows})
+   if(scope(context())!==chat||ticket!==epoch||JSON.stringify(context().chat.map(encode))!==JSON.stringify(rows))return
+   if(check.first!==rows.length||check.n!==rows.length){
+    const result=await memoryAction(chat,'repair',{rev:check.rev,rows})
+    if(scope(context())!==chat||ticket!==epoch)return
+    saved={chat,rev:result.rev,n:result.n}
+   }
+   verifiedChat=chat;dirtyFrom=Infinity
+   window.dispatchEvent(new Event('st-memory:batch-finished'))
+   if(cfg.auto&&cfg.mode==='st')queueIdle(chat)
+  }catch(e){
+   console.warn('ST Memory: 自动同步失败',e.message)
+   if(scope(context())===chat)window.dispatchEvent(new CustomEvent('st-memory:batch-finished',{detail:'自动同步失败：'+e.message}))
+  }
+  finally{syncRunning=false}
+ },1200)
+}
 function queueIdle(chat,left=3){
  clearTimeout(idleTimer)
  idleTimer=setTimeout(async()=>{
@@ -296,6 +330,7 @@ async function follow(chat,force=false,range){
  }finally{extracting=false}
 }
 if(eventTypes.GENERATION_ENDED)eventSource.on(eventTypes.GENERATION_ENDED,()=>{
+ scheduleSync()
  if(apiChat){memoryAction(apiChat,'idle').catch(()=>{});apiChat=null}
  const chat=scope(context())
  if(!chat||job)return
@@ -427,7 +462,7 @@ function mount(){
  root.id='stm-panel'
  root.innerHTML=`<div class="stm-head"><div class="stm-title">长期记忆</div></div>
  <div class="stm-meta"><span role="status"></span><span id="stm-injection">本页尚未生成</span></div>
- <div class="stm-meta"><span>ST Memory · v0.9.18</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
+ <div class="stm-meta"><span>ST Memory · v0.9.19</span><button type="button" data-reset-ball>恢复悬浮球位置</button><button type="button" data-update>更新插件</button></div>
  <div data-update-status role="status"></div>
  <div data-version></div><div role="status" data-report></div>
  <div role="status" data-extract-warning></div>
@@ -899,7 +934,7 @@ function mount(){
  el('[data-log]').ontoggle=()=>{if(el('[data-log]').open)bookHistory()}
  const diagnosticText=()=>{
   const rows=diagnostics.read()
-  return 'ST Memory 0.9.18 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
+  return 'ST Memory 0.9.19 · 当前聊天 '+(context().chat?.length||0)+' 楼\n'+
    (rows.length?rows.map(x=>x.label+' · '+x.ms+' ms').join('\n'):'尚无记录')
  }
  const showDiagnostics=()=>{el('[data-diagnostic-result]').textContent=diagnosticText()}
@@ -1387,8 +1422,8 @@ function mount(){
    el('[data-extract-warning]').textContent=data.warning||''
    el('#stm-api').hidden=!data.categories
    const backend=/^(\d+)\.(\d+)\.(\d+)$/.exec(data.backendVersion||'')
-   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<918)
-    el('[data-version]').textContent+=' · 请更新后端至 0.9.18 并重启酒馆'
+   if(!backend||Number(backend[1])*10000+Number(backend[2])*100+Number(backend[3])<919)
+    el('[data-version]').textContent+=' · 请更新后端至 0.9.19 并重启酒馆'
    if(!data.archive)el('[data-version]').textContent+=' · 闭合功能需更新后端至 0.5.0'
    if(!Number.isInteger(o.keep))el('[data-version]').textContent+=' · 性能模式需更新后端至 0.4.0'
    if(data.categories){
@@ -1585,6 +1620,7 @@ function mount(){
   }catch(e){console.warn('ST Memory: 自动提取检查失败',e.message)}
  }
  setTimeout(resumeAuto,1000)
+ scheduleSync()
 
  eventSource.on(eventTypes.CHAT_CHANGED,()=>{
   nativeTicket++;nativeData=null;nativeChat=null;nativeDirty=false;nativeBox.value='';nativeStatus.textContent='';el('[data-native-list]').replaceChildren();el('[data-native-npcs]').replaceChildren();el('[data-native]').open=false

@@ -583,7 +583,7 @@ exports.init=async router=>{
    if(!Number.isSafeInteger(offset)||offset<0)return res.sendStatus(400)
    const admin=!!req.user.profile.admin
    const m=store.memory
-   if(action==='autoStatus')return res.json({...store.state(k),auto:cfg.auto===true,mode:cfg.mode||'local',processed:m.cursor(k).pos,failure:m.failure(k),warning:m.warning(k)})
+   if(action==='autoStatus')return res.json({...store.state(k),record:cfg.record!==false,auto:cfg.auto===true,mode:cfg.mode||'local',processed:m.cursor(k).pos,failure:m.failure(k),warning:m.warning(k)})
    if(action==='nativeRead')return res.json({...store.native.read(k),...store.state(k),history:store.native.history(k,offset),npcCandidates:store.npcCandidates(k)})
    if(action==='nativeVersion'){
     if(!Number.isSafeInteger(req.body.id))return res.sendStatus(400)
@@ -735,7 +735,7 @@ exports.init=async router=>{
    }else if(action!=='panel')return res.sendStatus(400)
    const {key,...options}={...defaults,...store.prefs(k)}
    if(options.mode==='local')options.auto=false
-   return res.json({...store.state(k),backendVersion:'0.9.18',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,warning:m.warning(k),admin,hasKey:!!key,items:store.list(k,offset)})
+   return res.json({...store.state(k),backendVersion:'0.9.19',native:true,options,change:store.change(k),defaultPrompt:defaults.prompt,upcoming:m.upcoming(k),lastSync:store.lastSync(k),categories,archive:true,digests:m.overview(k),processed:m.cursor(k).pos,failures:m.cursor(k).fail,warning:m.warning(k),admin,hasKey:!!key,items:store.list(k,offset)})
   }
   if(cfg.record===false)return res.json({...store.state(k),paused:true,...store.recall(k,typeof query==='string'?query.slice(-512):'')})
   if(rows===undefined)return res.json(store.state(k))

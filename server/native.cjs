@@ -90,9 +90,9 @@ exports.open=(db,sql,transaction,state)=>{
   if(!raw.includes('bond'))return
   let message
   try{const row=JSON.parse(raw);if(!Array.isArray(row)||row[1]!==false||typeof row[3]!=='string')return;message=row[3]}catch{return}
-  const block=message.match(/<details\s+class=["']bond["'][^>]*>([\s\S]*?)<\/details>/i)?.[1]
+  const block=message.match(/<details\b[^>]*class=["'][^"']*\bbond\b[^"']*["'][^>]*>([\s\S]*?)<\/details>/i)?.[1]
   if(!block)return
-  const pattern=/\*\*([^*\n]{1,80})\*\*\s*当前：`(\d{1,3}(?:\.\d{1,2})?)`\s*｜\s*本次：`([+\-±]\d{1,3}(?:\.\d{1,2})?)`\s*\n>\s*因果：([^\n]{1,600})/gu
+  const pattern=/\*\*([^*\n]{1,80})\*\*\s*当前[：:]\s*`?(\d{1,3}(?:\.\d{1,2})?)`?\s*[｜|]\s*本次[：:]\s*`?([+\-±]\d{1,3}(?:\.\d{1,2})?)`?\s*\n>\s*因果[：:]([^\n]{1,600})/gu
   const before=read(k).current
   const values=before?.values||{engine_meta:{system_name:'ST_Memory_Native',version:'1.0'},global_rules:{affection_score_range:[0,100],max_increase_per_turn:0.3},protagonist:{},characters:{}}
   if(before&&before.floor>floor)return

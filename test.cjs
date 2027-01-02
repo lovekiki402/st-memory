@@ -745,3 +745,18 @@ test('账号默认设置跨卡持久化，保留旧配置并隔离账号',()=>{
   assert.equal(db.prefs(b).prompt,'自定义提示词')
  }finally{db.close();fs.unlinkSync(file)}
 })
+test('关系变量支持格式变体，删除和改写撤回原数值',()=>{
+ const db=plugin.open(':memory:')
+ const row=(score,delta)=>JSON.stringify(['Npc',false,0,`<details open class="extra bond"><summary>关系</summary>\n**林夏** 当前: ${score} | 本次: ${delta}\n> 因果:明确互动\n</details>`])
+ try{
+  let s=db.sync('x',{rev:'',start:0,rows:[row(20,'+0.00'),row(20.2,'+0.20')]})
+  const score=()=>Object.values(db.native.read('x').current.values.characters)[0].affection_system.affection_score
+  assert.equal(score(),20.2)
+  s=db.sync('x',{rev:s.rev,start:0,rows:[row(20,'+0.00')]})
+  assert.equal(score(),20)
+  s=db.sync('x',{rev:s.rev,start:1,rows:[row(20.1,'+0.10')]})
+  assert.equal(score(),20.1)
+  db.sync('x',{rev:s.rev,start:0,rows:[]})
+  assert.equal(db.native.read('x').current,null)
+ }finally{db.close()}
+})
